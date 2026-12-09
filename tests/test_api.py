@@ -1,0 +1,93 @@
+import json
+import time
+
+import pytest
+from fastapi.testclient import TestClient
+
+from bustracker.app import create_app
+from bustracker.config import Settings
+
+
+@pytest.fixture(scope="module")
+def client(tmp_path_factory):
+    s = Settings(
+        mode="sim",
+        data_dir=tmp_path_factory.mktemp("data"),
+        sim_routes=6,
+        sim_vehicles=60,
+        sim_warmup_hours=3,
+        poll_interval_s=0.2,
+        h3_res=7,
+    )
+    with TestClient(create_app(s)) as c:
+        for _ in range(100):
+            if c.get("/readyz").status_code == 200:
+                break
+            time.sleep(0.1)
+        yield c
+
+
+def test_health_ready_metrics(client):
+    assert client.get("/healthz").json() == {"status": "ok"}
+    assert client.get("/readyz").json()["status"] == "ready"
+    m = client.get("/metrics").text
+    assert "bt_vehicles_tracked" in m and "bt_fanout_seconds" in m
+
+
+def test_index_and_vendored_assets_served(client):
+    r = client.get("/")
+    assert r.status_code == 200 and "Delhi Live Bus Tracker" in r.text
+    assert "unpkg" not in r.text and "cdn" not in r.text.lower()
+    assert client.get("/static/vendor/maplibre-gl.js").status_code == 200
+    assert r.headers["x-content-type-options"] == "nosniff"
+
+
+def test_vehicles_bbox_and_route_filter(client):
+    allv = client.get("/api/vehicles").json()
+    assert allv["count"] > 40
+    box = client.get("/api/vehicles?bbox=77.0,28.4,77.5,28.9").json()
+    assert box["count"] == allv["count"]
+    tiny = client.get("/api/vehicles?bbox=70,10,70.1,10.1").json()
+    assert tiny["count"] == 0
+    rid = allv["vehicles"][0][5]
+    assert all(v[5] == rid for v in client.get(f"/api/vehicles?route={rid}").json()["vehicles"])
+
+
+def test_bad_input_is_rejected_cleanly(client):
+    assert client.get("/api/vehicles?bbox=oops").status_code == 400
+    assert client.get("/api/stops?bbox=1,2,3").status_code == 400
+    assert client.get("/api/vehicles/NOPE").status_code == 404
+    assert client.get("/api/stops/NOPE/arrivals").status_code == 404
+
+
+def test_vehicle_detail_and_stop_arrivals(client):
+    vid = client.get("/api/vehicles").json()["vehicles"][0][0]
+    d = client.get(f"/api/vehicles/{vid}").json()
+    assert d["tracked"] and d["upcoming"]
+    stop_id = d["upcoming"][0]["stop_id"]
+    a = client.get(f"/api/stops/{stop_id}/arrivals").json()
+    assert a["stop"]["stop_id"] == stop_id
+    assert any(x["vehicle_id"] == vid for x in a["arrivals"])
+    assert all(a["arrivals"][i]["eta_s"] <= a["arrivals"][i + 1]["eta_s"] for i in range(len(a["arrivals"]) - 1))
+
+
+def test_stats(client):
+    s = client.get("/api/stats").json()
+    assert s["mode"] == "sim" and s["vehicles"] > 40 and s["eta_model"]["observations"] > 0
+
+
+def test_websocket_end_to_end(client):
+    with client.websocket_connect("/ws") as ws:
+        assert json.loads(ws.receive_text())["t"] == "hello"
+        ws.send_text(json.dumps({"op": "sub", "bbox": [76.6, 28.0, 77.9, 29.2]}))
+        snap = json.loads(ws.receive_text())
+        assert snap["t"] == "s" and len(snap["v"]) > 40
+        ws.send_text("{not json")  # must not kill the connection
+        ws.send_text(json.dumps({"op": "sub", "bbox": ["a"]}))
+        ws.send_text(json.dumps({"op": "ping"}))
+        seen = set()
+        for _ in range(30):
+            seen.add(json.loads(ws.receive_text())["t"])
+            if {"d", "pong"} <= seen:
+                break
+        assert {"d", "pong"} <= seen

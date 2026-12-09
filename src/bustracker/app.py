@@ -1,0 +1,362 @@
+"""FastAPI application: REST + WebSocket + health/metrics, and the background workers."""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import logging
+import time
+from contextlib import asynccontextmanager
+from dataclasses import asdict
+from pathlib import Path
+
+import httpx
+import orjson
+from fastapi import FastAPI, HTTPException, Query, Request, Response, WebSocket, WebSocketDisconnect
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
+
+from . import __version__
+from . import metrics as M
+from .bus import make_bus
+from .config import Settings
+from .eta import SpeedModel
+from .feed import FeedClient, poll_loop
+from .gtfs_static import StaticData, load_gtfs_zip
+from .hub import Hub
+from .pipeline import Pipeline
+from .simulator import FleetSim, build_network, sim_loop, write_gtfs_zip
+from .state import VehicleStore
+
+log = logging.getLogger("bustracker")
+STATIC_DIR = Path(__file__).parent / "static"
+WARMUP_MIN_OBS = 50_000
+
+
+class Runtime:
+    """Holds every long-lived component; created in the lifespan, shared via app.state."""
+
+    def __init__(self, settings: Settings):
+        self.settings = settings
+        self.store = VehicleStore(settings.h3_res)
+        self.static: StaticData | None = None
+        self.model: SpeedModel | None = None
+        self.pipeline: Pipeline | None = None
+        self.hub: Hub | None = None
+        self.bus = make_bus(settings.redis_url)
+        self.feed_state: dict = {}
+        self.tasks: list[asyncio.Task] = []
+        self.ready = False
+        self.started_at = time.time()
+        self.warmup_done = False
+
+    # ------------------------------------------------------------ static data
+    async def _download_static(self) -> Path:
+        s = self.settings
+        dest = s.data_dir / "gtfs_download.zip"
+        params = {"key": s.otd_api_key} if s.otd_api_key else {}
+        log.info("downloading static GTFS from %s", s.gtfs_static_url)
+        async with httpx.AsyncClient(timeout=300, follow_redirects=True) as client:
+            async with client.stream("GET", s.gtfs_static_url, params=params) as r:  # type: ignore[arg-type]
+                r.raise_for_status()
+                with open(dest, "wb") as f:
+                    async for chunk in r.aiter_bytes(1 << 20):
+                        f.write(chunk)
+        return dest
+
+    async def prepare_static(self) -> None:
+        s = self.settings
+        s.data_dir.mkdir(parents=True, exist_ok=True)
+        if s.mode == "sim":
+            self.net = build_network(s.sim_routes, s.sim_seed)
+            zpath = s.data_dir / "sim_gtfs.zip"
+            await asyncio.to_thread(write_gtfs_zip, self.net, zpath)
+            await asyncio.to_thread(load_gtfs_zip, zpath, s.static_db)
+        elif not s.static_db.exists():
+            try:
+                if s.gtfs_static_path:
+                    await asyncio.to_thread(load_gtfs_zip, s.gtfs_static_path, s.static_db)
+                elif s.gtfs_static_url:
+                    zpath = await self._download_static()
+                    await asyncio.to_thread(load_gtfs_zip, zpath, s.static_db)
+                else:
+                    log.warning("no static GTFS configured: map works, ETAs/stops disabled")
+            except Exception:
+                log.exception("static GTFS load failed; continuing without stops/ETAs")
+        if s.static_db.exists():
+            self.static = StaticData(s.static_db)
+
+    # ------------------------------------------------------------ workers
+    def _on_batch(self, vehicles) -> None:
+        assert self.pipeline and self.hub
+        self.hub.publish(self.pipeline.process(vehicles))
+        self.ready = True
+
+    async def _maintenance(self) -> None:
+        assert self.pipeline and self.hub and self.model
+        while True:
+            await asyncio.sleep(15)
+            try:
+                gone = self.pipeline.expire(time.time(), self.settings.stale_after_s)
+                if gone:
+                    self.hub.publish([], gone)
+                if self.pipeline.last_batch_wall:
+                    M.FEED_AGE.set(time.time() - self.pipeline.last_batch_wall)
+                await asyncio.to_thread(self.model.flush)
+            except Exception:
+                log.exception("maintenance error")
+
+    def _warmup(self) -> None:
+        """Pre-train the ETA model on a simulated history (sim mode only)."""
+
+        s = self.settings
+        assert self.model and self.static
+        if self.model.observations >= WARMUP_MIN_OBS:
+            return
+        now = time.time()
+        t0 = now - s.sim_warmup_hours * 3600
+        sim = FleetSim(self.net, min(s.sim_vehicles, 150), s.sim_seed + 1, t0)
+        pipe = Pipeline(VehicleStore(s.h3_res), self.static, self.model, s.geo_bbox)
+        ts = t0
+        while ts < now - 60:
+            ts += 60
+            pipe.process(sim.step(ts))
+        self.model.flush()
+        log.info("simulated warm-up done: %d observations", self.model.observations)
+
+    async def start(self) -> None:
+        s = self.settings
+        await self.prepare_static()
+        self.model = SpeedModel(s.speeds_db)
+        if s.mode == "sim" and self.static:
+            await asyncio.to_thread(self._warmup)
+        self.pipeline = Pipeline(self.store, self.static, self.model, s.geo_bbox)
+        self.hub = Hub(
+            self.store,
+            s.h3_res,
+            s.max_cells_per_client,
+            s.client_queue_size,
+            s.send_timeout_s,
+            s.max_clients,
+            info={"mode": s.mode, "h3_res": s.h3_res, "version": __version__},
+        )
+        self.bus.subscribe(self._on_batch)
+        await self.bus.start()
+        if s.ingest_enabled:
+            if s.mode == "sim":
+                sim = FleetSim(self.net, s.sim_vehicles, s.sim_seed)
+                self.tasks.append(asyncio.create_task(sim_loop(sim, self.bus, s.poll_interval_s, self.feed_state)))
+            else:
+                self.feed = FeedClient(s.vehicle_positions_url, s.otd_api_key)
+                self.tasks.append(
+                    asyncio.create_task(poll_loop(self.feed, self.bus, s.poll_interval_s, self.feed_state))
+                )
+        self.tasks.append(asyncio.create_task(self._maintenance()))
+        log.info("started in %s mode (ingest=%s)", s.mode, s.ingest_enabled)
+
+    async def stop(self) -> None:
+        for t in self.tasks:
+            t.cancel()
+        for t in self.tasks:
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await t
+        if self.hub:
+            for c in list(self.hub.clients):
+                await self.hub.remove(c)
+        await self.bus.stop()
+        if getattr(self, "feed", None):
+            await self.feed.aclose()
+        if self.model:
+            self.model.close()
+
+
+def _parse_bbox(bbox: str) -> tuple[float, float, float, float]:
+    try:
+        w, s, e, n = (float(x) for x in bbox.split(","))
+    except ValueError:
+        raise HTTPException(400, "bbox must be 'west,south,east,north'") from None
+    if not (-180 <= w <= 180 and -180 <= e <= 180 and -90 <= s <= 90 and -90 <= n <= 90):
+        raise HTTPException(400, "bbox out of range")
+    return w, s, e, n
+
+
+def create_app(settings: Settings | None = None) -> FastAPI:
+    settings = settings or Settings.from_env()
+    logging.basicConfig(level=settings.log_level, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        rt = Runtime(settings)
+        app.state.rt = rt
+        await rt.start()
+        yield
+        await rt.stop()
+
+    app = FastAPI(title="Delhi Bus Tracker", version=__version__, lifespan=lifespan)
+    app.add_middleware(GZipMiddleware, minimum_size=1024)
+    if settings.cors_origins:
+        app.add_middleware(CORSMiddleware, allow_origins=list(settings.cors_origins), allow_methods=["GET"])
+
+    @app.middleware("http")
+    async def security_headers(request: Request, call_next):
+        resp = await call_next(request)
+        resp.headers.setdefault("X-Content-Type-Options", "nosniff")
+        resp.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+        if request.url.path.startswith("/api/"):
+            resp.headers.setdefault("Cache-Control", "no-store")
+        return resp
+
+    def rt_of(request_or_ws) -> Runtime:
+        return request_or_ws.app.state.rt
+
+    # ------------------------------------------------------------ ops
+    @app.get("/healthz", include_in_schema=False)
+    async def healthz():
+        return {"status": "ok"}
+
+    @app.get("/readyz", include_in_schema=False)
+    async def readyz(request: Request):
+        rt = rt_of(request)
+        if not rt.ready:
+            return JSONResponse({"status": "starting"}, status_code=503)
+        return {"status": "ready", "vehicles": len(rt.store)}
+
+    @app.get("/metrics", include_in_schema=False)
+    async def metrics():
+        return Response(generate_latest(M.REGISTRY), media_type=CONTENT_TYPE_LATEST)
+
+    @app.get("/api/stats")
+    async def stats(request: Request):
+        rt = rt_of(request)
+        p = rt.pipeline
+        assert p and rt.hub and rt.model
+        age = round(time.time() - p.last_batch_wall, 1) if p.last_batch_wall else None
+        return {
+            "version": __version__,
+            "mode": rt.settings.mode,
+            "uptime_s": round(time.time() - rt.started_at),
+            "vehicles": len(rt.store),
+            "tracked_on_route": len(p.tracks),
+            "h3_cells_occupied": len(rt.store.by_cell),
+            "h3_res": rt.settings.h3_res,
+            "ws_clients": len(rt.hub.clients),
+            "feed_age_s": age,
+            "feed_last_error": rt.feed_state.get("last_error"),
+            "static": rt.static.counts() if rt.static else None,
+            "eta_model": {"observations": rt.model.observations, "stats": len(rt.model.stats)},
+            "eta_accuracy": p.accuracy(),
+        }
+
+    # ------------------------------------------------------------ REST
+    @app.get("/api/vehicles")
+    async def vehicles(
+        request: Request,
+        bbox: str | None = None,
+        route: str | None = None,
+        limit: int = Query(5000, le=20000),
+    ):
+        rt = rt_of(request)
+        from .geo import cells_for_bbox
+
+        if bbox:
+            w, s, e, n = _parse_bbox(bbox)
+            cells = cells_for_bbox(w, s, e, n, rt.settings.h3_res, rt.settings.max_cells_per_client)
+            vs = [v for v in rt.store.in_cells(cells) if s <= v.lat <= n and w <= v.lon <= e]
+        else:
+            vs = list(rt.store.vehicles.values())
+        if route:
+            vs = [v for v in vs if v.route_id == route]
+        return {"count": len(vs), "vehicles": [v.to_wire() for v in vs[:limit]]}
+
+    @app.get("/api/vehicles/{vehicle_id}")
+    async def vehicle(request: Request, vehicle_id: str):
+        rt = rt_of(request)
+        assert rt.pipeline
+        d = rt.pipeline.vehicle_detail(vehicle_id)
+        if d is None:
+            raise HTTPException(404, "vehicle not found")
+        return d
+
+    @app.get("/api/stops")
+    async def stops(request: Request, bbox: str, limit: int = Query(600, le=2000)):
+        rt = rt_of(request)
+        if not rt.static:
+            return {"stops": []}
+        w, s, e, n = _parse_bbox(bbox)
+        return {"stops": rt.static.stops_in_bbox(w, s, e, n, limit)}
+
+    @app.get("/api/stops/{stop_id}/arrivals")
+    async def arrivals(request: Request, stop_id: str):
+        rt = rt_of(request)
+        assert rt.pipeline
+        stop = rt.static.stop(stop_id) if rt.static else None
+        if stop is None:
+            raise HTTPException(404, "stop not found")
+        return {
+            "stop": stop,
+            "generated_at": int(time.time()),
+            "arrivals": [asdict(a) for a in rt.pipeline.arrivals_at_stop(stop_id)],
+        }
+
+    @app.get("/api/routes")
+    async def routes(request: Request):
+        rt = rt_of(request)
+        return {"routes": rt.static.routes() if rt.static else []}
+
+    # ------------------------------------------------------------ WebSocket
+    @app.websocket("/ws")
+    async def ws_endpoint(websocket: WebSocket):
+        rt = rt_of(websocket)
+        origin = websocket.headers.get("origin")
+        if origin and rt.settings.cors_origins:
+            host = websocket.headers.get("host", "")
+            if origin not in rt.settings.cors_origins and not origin.endswith("//" + host):
+                await websocket.close(code=1008)
+                return
+        await websocket.accept()
+        assert rt.hub
+        client = rt.hub.add(websocket)
+        if client is None:
+            await websocket.close(code=1013)
+            return
+        try:
+            while True:
+                raw = await websocket.receive_text()
+                if len(raw) > 4096:
+                    await websocket.close(code=1009)
+                    return
+                try:
+                    msg = orjson.loads(raw)
+                    op = msg.get("op")
+                    if op == "sub":
+                        bbox = [float(x) for x in msg["bbox"]]
+                        if len(bbox) != 4 or not (
+                            -180 <= min(bbox[0], bbox[2])
+                            and max(bbox[0], bbox[2]) <= 180
+                            and -90 <= min(bbox[1], bbox[3])
+                            and max(bbox[1], bbox[3]) <= 90
+                        ):
+                            continue
+                        routes_f = msg.get("routes")
+                        if routes_f is not None:
+                            routes_f = [str(r) for r in routes_f][:50]
+                        rt.hub.subscribe(client, bbox, routes_f)
+                    elif op == "ping":
+                        rt.hub._enqueue(client, b'{"t":"pong"}')
+                except (orjson.JSONDecodeError, KeyError, TypeError, ValueError):
+                    continue  # ignore malformed client messages
+        except WebSocketDisconnect:
+            pass
+        finally:
+            await rt.hub.remove(client)
+
+    # ------------------------------------------------------------ UI
+    @app.get("/", include_in_schema=False)
+    async def index():
+        return FileResponse(STATIC_DIR / "index.html", headers={"Cache-Control": "no-cache"})
+
+    app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
+    return app

@@ -1,0 +1,93 @@
+"""GTFS-realtime VehiclePositions client for the Delhi Open Transit Data portal."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import random
+import time
+
+import httpx
+from google.transit import gtfs_realtime_pb2
+
+from . import metrics as M
+from .bus import LocalBus
+from .models import Vehicle
+
+log = logging.getLogger(__name__)
+
+
+def parse_vehicle_positions(content: bytes) -> list[Vehicle]:
+    """Decode a GTFS-rt FeedMessage into Vehicles. Malformed entities are skipped."""
+    feed = gtfs_realtime_pb2.FeedMessage()
+    feed.ParseFromString(content)
+    header_ts = feed.header.timestamp or int(time.time())
+    out: list[Vehicle] = []
+    for ent in feed.entity:
+        if not ent.HasField("vehicle"):
+            continue
+        vp = ent.vehicle
+        if not vp.HasField("position"):
+            continue
+        pos = vp.position
+        if pos.latitude == 0 and pos.longitude == 0:
+            continue
+        vid = vp.vehicle.id or vp.vehicle.label or ent.id
+        if not vid:
+            continue
+        out.append(
+            Vehicle(
+                id=vid,
+                lat=pos.latitude,
+                lon=pos.longitude,
+                ts=int(vp.timestamp) or header_ts,
+                trip_id=vp.trip.trip_id or None,
+                route_id=vp.trip.route_id or None,
+                bearing=pos.bearing if pos.HasField("bearing") else None,
+                speed=pos.speed if pos.HasField("speed") else None,
+            )
+        )
+    return out
+
+
+class FeedClient:
+    def __init__(
+        self,
+        url: str,
+        api_key: str | None,
+        timeout_s: float = 15.0,
+        transport: httpx.AsyncBaseTransport | None = None,
+    ):
+        self.url = url
+        self.params = {"key": api_key} if api_key else {}
+        self._http = httpx.AsyncClient(timeout=timeout_s, headers={"User-Agent": "bustracker/1.0"}, transport=transport)
+
+    async def fetch(self) -> list[Vehicle]:
+        r = await self._http.get(self.url, params=self.params)
+        r.raise_for_status()
+        return parse_vehicle_positions(r.content)
+
+    async def aclose(self) -> None:
+        await self._http.aclose()
+
+
+async def poll_loop(client: FeedClient, bus: LocalBus, interval_s: float, state: dict) -> None:
+    """Poll forever with exponential backoff + jitter on failure."""
+    backoff = interval_s
+    while True:
+        started = time.monotonic()
+        try:
+            vehicles = await client.fetch()
+            await bus.publish(vehicles)
+            state["last_ok"] = time.time()
+            state["last_count"] = len(vehicles)
+            backoff = interval_s
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            M.FEED_ERRORS.inc()
+            state["last_error"] = f"{type(exc).__name__}: {exc}"
+            backoff = min(120.0, max(backoff, interval_s) * 2)
+            log.warning("feed error (%s); retry in ~%.0fs", state["last_error"], backoff)
+        sleep = backoff if backoff > interval_s else max(0.5, interval_s - (time.monotonic() - started))
+        await asyncio.sleep(sleep * random.uniform(0.9, 1.1))

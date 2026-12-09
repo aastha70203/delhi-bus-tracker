@@ -1,0 +1,30 @@
+name: ci
+on:
+  push: { branches: [main] }
+  pull_request:
+permissions: { contents: read }
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy: { matrix: { python: ["3.11", "3.13"] } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "${{ matrix.python }}", cache: pip }
+      - run: pip install -e ".[dev]"
+      - run: ruff check src tests
+      - run: ruff format --check src tests
+      - run: pytest -q
+  docker:
+    runs-on: ubuntu-latest
+    needs: test
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build image
+        run: docker build -t bustracker:ci .
+      - name: Smoke test the container
+        run: |
+          docker run -d --name bt -p 8000:8000 -e SIM_WARMUP_HOURS=2 bustracker:ci
+          for i in $(seq 1 60); do curl -sf localhost:8000/readyz && break; sleep 2; done
+          curl -sf localhost:8000/api/stats
+          curl -sf localhost:8000/api/vehicles | head -c 200

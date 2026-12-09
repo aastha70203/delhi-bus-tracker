@@ -1,0 +1,270 @@
+"""Static GTFS: load a feed zip into SQLite, and serve it back at runtime.
+
+Design notes
+------------
+* Trips with the same (shape, ordered stop list) are collapsed into one *pattern*; each
+  pattern stores every stop's distance along the shape, pre-computed at load time. At
+  runtime "how far is this bus from stop X" is then one subtraction.
+* If a feed has no shapes.txt, a shape is synthesised from the stop sequence.
+* Loading writes a temp database and atomically swaps it in, so a running server never
+  sees a half-loaded feed.
+"""
+
+from __future__ import annotations
+
+import csv
+import hashlib
+import io
+import logging
+import os
+import sqlite3
+import zipfile
+from array import array
+from collections import OrderedDict
+from dataclasses import dataclass
+from pathlib import Path
+
+from .geo import Polyline
+
+log = logging.getLogger(__name__)
+
+SCHEMA = """
+CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT);
+CREATE TABLE routes(route_id TEXT PRIMARY KEY, short_name TEXT, long_name TEXT);
+CREATE TABLE stops(stop_id TEXT PRIMARY KEY, name TEXT, lat REAL, lon REAL);
+CREATE INDEX stops_geo ON stops(lat, lon);
+CREATE TABLE shapes(shape_key TEXT PRIMARY KEY, pts BLOB);
+CREATE TABLE patterns(pattern_id INTEGER PRIMARY KEY, shape_key TEXT, route_id TEXT, headsign TEXT);
+CREATE TABLE pattern_stops(
+  pattern_id INTEGER, seq INTEGER, stop_id TEXT, dist_m REAL,
+  PRIMARY KEY(pattern_id, seq)
+) WITHOUT ROWID;
+CREATE INDEX pattern_stops_stop ON pattern_stops(stop_id);
+CREATE TABLE trips(trip_id TEXT PRIMARY KEY, pattern_id INTEGER) WITHOUT ROWID;
+"""
+
+
+def _rows(zf: zipfile.ZipFile, name: str):
+    try:
+        info = zf.getinfo(name)
+    except KeyError:
+        return None
+    return csv.DictReader(io.TextIOWrapper(zf.open(info), encoding="utf-8-sig", newline=""))
+
+
+def load_gtfs_zip(zip_path: str | Path, db_path: str | Path) -> dict[str, int]:
+    """Parse a GTFS zip and (atomically) write the runtime database. Returns row counts."""
+    db_path = Path(db_path)
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = db_path.with_suffix(".tmp")
+    tmp.unlink(missing_ok=True)
+
+    with zipfile.ZipFile(zip_path) as zf:
+        stops: dict[str, tuple[str, float, float]] = {}
+        for r in _rows(zf, "stops.txt") or []:
+            try:
+                stops[r["stop_id"]] = (r.get("stop_name", ""), float(r["stop_lat"]), float(r["stop_lon"]))
+            except (KeyError, ValueError):
+                continue
+        routes = {
+            r["route_id"]: (r.get("route_short_name", ""), r.get("route_long_name", ""))
+            for r in (_rows(zf, "routes.txt") or [])
+        }
+        shapes: dict[str, list[tuple[int, float, float]]] = {}
+        for r in _rows(zf, "shapes.txt") or []:
+            try:
+                shapes.setdefault(r["shape_id"], []).append(
+                    (int(r["shape_pt_sequence"]), float(r["shape_pt_lat"]), float(r["shape_pt_lon"]))
+                )
+            except (KeyError, ValueError):
+                continue
+        trips: dict[str, tuple[str, str | None, str]] = {}
+        for r in _rows(zf, "trips.txt") or []:
+            trips[r["trip_id"]] = (r["route_id"], r.get("shape_id") or None, r.get("trip_headsign", ""))
+        stop_times: dict[str, list[tuple[int, str]]] = {}
+        for r in _rows(zf, "stop_times.txt") or []:
+            try:
+                stop_times.setdefault(r["trip_id"], []).append((int(r["stop_sequence"]), r["stop_id"]))
+            except (KeyError, ValueError):
+                continue
+
+    con = sqlite3.connect(tmp)
+    con.executescript(SCHEMA)
+    con.executemany("INSERT INTO routes VALUES (?,?,?)", [(k, *v) for k, v in routes.items()])
+    con.executemany("INSERT INTO stops VALUES (?,?,?,?)", [(k, *v) for k, v in stops.items()])
+
+    shape_lines: dict[str, Polyline] = {}
+    patterns: dict[tuple, int] = {}
+    n_patterns = n_trips = 0
+
+    for trip_id, (route_id, shape_id, headsign) in trips.items():
+        st = sorted(stop_times.get(trip_id, []))
+        seq_stops = [s for _, s in st if s in stops]
+        if len(seq_stops) < 2:
+            continue
+        key = (route_id, shape_id, tuple(seq_stops))
+        pid = patterns.get(key)
+        if pid is None:
+            if shape_id and shape_id in shapes and len(shapes[shape_id]) >= 2:
+                shape_key = shape_id
+                if shape_key not in shape_lines:
+                    pts = [(la, lo) for _, la, lo in sorted(shapes[shape_id])]
+                    shape_lines[shape_key] = Polyline(pts)
+            else:
+                digest = hashlib.sha1(",".join(seq_stops).encode()).hexdigest()[:12]
+                shape_key = f"synth:{digest}"
+                if shape_key not in shape_lines:
+                    shape_lines[shape_key] = Polyline([(stops[s][1], stops[s][2]) for s in seq_stops])
+            line = shape_lines[shape_key]
+            pid = n_patterns = n_patterns + 1
+            patterns[key] = pid
+            con.execute("INSERT INTO patterns VALUES (?,?,?,?)", (pid, shape_key, route_id, headsign))
+            prev = 0.0
+            rows = []
+            for i, sid in enumerate(seq_stops):
+                _, la, lo = stops[sid]
+                d, _off = line.project(la, lo, hint=prev, back_tol=0.0, fwd_window=6000.0)
+                prev = max(prev, d)  # stop distances must be non-decreasing along a trip
+                rows.append((pid, i, sid, prev))
+            con.executemany("INSERT INTO pattern_stops VALUES (?,?,?,?)", rows)
+        con.execute("INSERT INTO trips VALUES (?,?)", (trip_id, pid))
+        n_trips += 1
+
+    for shape_key, line in shape_lines.items():
+        flat = array("d")
+        for la, lo in line.pts:
+            flat.extend((la, lo))
+        con.execute("INSERT INTO shapes VALUES (?,?)", (shape_key, flat.tobytes()))
+    counts = {
+        "routes": len(routes),
+        "stops": len(stops),
+        "shapes": len(shape_lines),
+        "patterns": n_patterns,
+        "trips": n_trips,
+    }
+    con.execute("INSERT INTO meta VALUES ('counts', ?)", (repr(counts),))
+    con.commit()
+    con.close()
+    os.replace(tmp, db_path)
+    log.info("loaded GTFS: %s", counts)
+    return counts
+
+
+# ------------------------------------------------------------------ runtime access
+
+
+@dataclass(slots=True)
+class PStop:
+    stop_id: str
+    name: str
+    lat: float
+    lon: float
+    dist: float
+
+
+@dataclass(slots=True)
+class Pattern:
+    pattern_id: int
+    route_id: str
+    headsign: str
+    shape_key: str
+    line: Polyline
+    stops: list[PStop]
+
+
+class StaticData:
+    """Read-only view of the static feed with an LRU of decoded patterns."""
+
+    def __init__(self, db_path: str | Path, cache_size: int = 2048):
+        self.db_path = Path(db_path)
+        self._cache_size = cache_size
+        self._patterns: OrderedDict[int, Pattern] = OrderedDict()
+        self._trip_cache: dict[str, int | None] = {}
+        self.con = self._open()
+
+    def _open(self) -> sqlite3.Connection:
+        con = sqlite3.connect(f"file:{self.db_path}?mode=ro", uri=True, check_same_thread=False)
+        con.row_factory = sqlite3.Row
+        return con
+
+    def reload(self) -> None:
+        self.con.close()
+        self._patterns.clear()
+        self._trip_cache.clear()
+        self.con = self._open()
+
+    @classmethod
+    def available(cls, db_path: str | Path) -> bool:
+        return Path(db_path).exists()
+
+    def counts(self) -> dict:
+        row = self.con.execute("SELECT value FROM meta WHERE key='counts'").fetchone()
+        return eval(row[0], {"__builtins__": {}}) if row else {}  # noqa: S307 – our own literal
+
+    def pattern_id_for_trip(self, trip_id: str) -> int | None:
+        if trip_id in self._trip_cache:
+            return self._trip_cache[trip_id]
+        row = self.con.execute("SELECT pattern_id FROM trips WHERE trip_id=?", (trip_id,)).fetchone()
+        pid = row[0] if row else None
+        if len(self._trip_cache) > 200_000:
+            self._trip_cache.clear()
+        self._trip_cache[trip_id] = pid
+        return pid
+
+    def pattern(self, pattern_id: int) -> Pattern | None:
+        p = self._patterns.get(pattern_id)
+        if p is not None:
+            self._patterns.move_to_end(pattern_id)
+            return p
+        row = self.con.execute(
+            "SELECT p.route_id, p.headsign, p.shape_key, s.pts FROM patterns p "
+            "JOIN shapes s USING(shape_key) WHERE p.pattern_id=?",
+            (pattern_id,),
+        ).fetchone()
+        if row is None:
+            return None
+        flat = array("d")
+        flat.frombytes(row["pts"])
+        line = Polyline(list(zip(flat[0::2], flat[1::2], strict=True)))
+        stops = [
+            PStop(r["stop_id"], r["name"], r["lat"], r["lon"], r["dist_m"])
+            for r in self.con.execute(
+                "SELECT ps.stop_id, s.name, s.lat, s.lon, ps.dist_m FROM pattern_stops ps "
+                "JOIN stops s USING(stop_id) WHERE ps.pattern_id=? ORDER BY ps.seq",
+                (pattern_id,),
+            )
+        ]
+        p = Pattern(pattern_id, row["route_id"], row["headsign"], row["shape_key"], line, stops)
+        self._patterns[pattern_id] = p
+        if len(self._patterns) > self._cache_size:
+            self._patterns.popitem(last=False)
+        return p
+
+    def pattern_for_trip(self, trip_id: str | None) -> Pattern | None:
+        if not trip_id:
+            return None
+        pid = self.pattern_id_for_trip(trip_id)
+        return None if pid is None else self.pattern(pid)
+
+    def stop(self, stop_id: str) -> dict | None:
+        r = self.con.execute("SELECT * FROM stops WHERE stop_id=?", (stop_id,)).fetchone()
+        return dict(r) if r else None
+
+    def stops_in_bbox(self, w: float, s: float, e: float, n: float, limit: int = 600) -> list[dict]:
+        rows = self.con.execute(
+            "SELECT * FROM stops WHERE lat BETWEEN ? AND ? AND lon BETWEEN ? AND ? LIMIT ?",
+            (s, n, w, e, limit),
+        )
+        return [dict(r) for r in rows]
+
+    def patterns_serving_stop(self, stop_id: str) -> list[tuple[int, int, float]]:
+        """[(pattern_id, seq, dist_m)] for every pattern that calls at this stop."""
+        rows = self.con.execute("SELECT pattern_id, seq, dist_m FROM pattern_stops WHERE stop_id=?", (stop_id,))
+        return [(r[0], r[1], r[2]) for r in rows]
+
+    def routes(self) -> list[dict]:
+        return [dict(r) for r in self.con.execute("SELECT * FROM routes ORDER BY short_name")]
+
+    def route(self, route_id: str) -> dict | None:
+        r = self.con.execute("SELECT * FROM routes WHERE route_id=?", (route_id,)).fetchone()
+        return dict(r) if r else None

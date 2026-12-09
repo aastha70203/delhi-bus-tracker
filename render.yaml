@@ -1,0 +1,13 @@
+# One-click deploy on Render (https://render.com): New > Blueprint > point at this repo.
+services:
+  - type: web
+    name: delhi-bus-tracker
+    runtime: docker
+    plan: starter
+    healthCheckPath: /readyz
+    autoDeploy: true
+    disk: { name: bt-data, mountPath: /data, sizeGB: 1 }
+    envVars:
+      - { key: MODE, value: sim }          # switch to "live" + set OTD_API_KEY to use real data
+      - { key: OTD_API_KEY, sync: false }
+      - { key: GTFS_STATIC_URL, sync: false }

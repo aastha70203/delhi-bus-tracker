@@ -1,0 +1,38 @@
+# Single node (default):      docker compose up --build
+# Horizontally scaled:        docker compose --profile scale up --build --scale web=3
+services:
+  app:
+    build: .
+    ports: ["8000:8000"]
+    env_file: [{ path: .env, required: false }]
+    volumes: ["bt-data:/data"]
+    restart: unless-stopped
+    profiles: ["", "single"]
+
+  # ---- scaled topology: 1 poller + N stateless-ish web replicas behind a load balancer ----
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    profiles: ["scale"]
+  poller:
+    build: .
+    env_file: [{ path: .env, required: false }]
+    environment: { REDIS_URL: "redis://redis:6379", INGEST_ENABLED: "true" }
+    volumes: ["bt-data:/data"]
+    depends_on: [redis]
+    profiles: ["scale"]
+  web:
+    build: .
+    env_file: [{ path: .env, required: false }]
+    environment: { REDIS_URL: "redis://redis:6379", INGEST_ENABLED: "false" }
+    depends_on: [redis, poller]
+    profiles: ["scale"]
+  lb:
+    image: nginx:1.27-alpine
+    ports: ["8000:80"]
+    volumes: ["./deploy/nginx.conf:/etc/nginx/conf.d/default.conf:ro"]
+    depends_on: [web]
+    profiles: ["scale"]
+
+volumes:
+  bt-data:

@@ -1,0 +1,30 @@
+# fly launch --copy-config --no-deploy && fly volumes create bt_data --size 1 && fly deploy
+app = "delhi-bus-tracker"
+primary_region = "bom"
+
+[build]
+
+[env]
+  MODE = "sim"          # set OTD_API_KEY with `fly secrets set` and MODE="live" for real data
+  DATA_DIR = "/data"
+  PORT = "8000"
+
+[mounts]
+  source = "bt_data"
+  destination = "/data"
+
+[http_service]
+  internal_port = 8000
+  force_https = true
+  auto_stop_machines = "off"     # the poller must keep running
+  min_machines_running = 1
+  [http_service.concurrency]
+    type = "connections"
+    soft_limit = 2000
+    hard_limit = 4000
+
+[[http_service.checks]]
+  path = "/readyz"
+  interval = "15s"
+  timeout = "3s"
+  grace_period = "60s"

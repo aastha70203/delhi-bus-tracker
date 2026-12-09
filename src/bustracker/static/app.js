@@ -1,0 +1,277 @@
+/* Delhi Live Bus Tracker – front end.
+ * One WebSocket subscribed to the current viewport; buses are interpolated between reports
+ * so they glide instead of jumping. All feed-derived text is inserted with textContent. */
+'use strict';
+
+const $ = (id) => document.getElementById(id);
+const SPEED_COLOR = ['case', ['==', ['get', 'kph'], -1], '#8b8d98',
+  ['<', ['get', 'kph'], 5], '#e5484d', ['<', ['get', 'kph'], 15], '#f5a623', '#30a46c'];
+
+const map = new maplibregl.Map({
+  container: 'map',
+  center: [77.209, 28.6139],
+  zoom: 11,
+  maxZoom: 18,
+  attributionControl: { compact: true },
+  style: {
+    version: 8,
+    sources: {
+      base: {
+        type: 'raster', tileSize: 256, maxzoom: 19,
+        tiles: ['a', 'b', 'c', 'd'].map((s) => `https://${s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}.png`),
+        attribution: '© OpenStreetMap contributors © CARTO',
+      },
+    },
+    layers: [{ id: 'base', type: 'raster', source: 'base' }],
+  },
+});
+map.addControl(new maplibregl.NavigationControl({ showCompass: false }), 'bottom-right');
+
+/* ---------------------------------------------------------------- state */
+const buses = new Map(); // id -> {lat,lon,fromLat,fromLon,toLat,toLon,t0,dur,bearing,kph,route,ts,seen}
+let selectedBus = null, selectedStop = null, routeFilter = null, panelTimer = null, panelToken = 0;
+let mode = 'live';
+
+function upsert(row, snapshot) {
+  const [id, lat, lon, bearing, speed, route, ts] = row;
+  const now = performance.now();
+  let b = buses.get(id);
+  const kph = speed == null ? -1 : speed * 3.6;
+  if (!b) {
+    buses.set(id, { lat, lon, fromLat: lat, fromLon: lon, toLat: lat, toLon: lon, t0: now, dur: 1,
+      bearing: bearing ?? 0, kph, route, ts, seen: now });
+    return;
+  }
+  const interval = Math.min(20000, Math.max(3000, (ts - b.ts) * 1000 || 10000));
+  b.fromLat = b.lat; b.fromLon = b.lon; b.toLat = lat; b.toLon = lon;
+  b.t0 = now; b.dur = interval;
+  if (bearing != null) b.bearing = bearing;
+  b.kph = kph; b.route = route; b.ts = ts; b.seen = now;
+}
+
+/* ---------------------------------------------------------------- map layers */
+function arrowImage() {
+  const s = 40, c = document.createElement('canvas'); c.width = c.height = s;
+  const g = c.getContext('2d');
+  g.fillStyle = '#fff'; g.beginPath(); g.moveTo(s / 2, 8); g.lineTo(s - 12, s - 10); g.lineTo(s / 2, s - 16);
+  g.lineTo(12, s - 10); g.closePath(); g.fill();
+  return g.getImageData(0, 0, s, s);
+}
+
+map.on('load', () => {
+  map.addImage('arrow', arrowImage());
+  const empty = { type: 'FeatureCollection', features: [] };
+  for (const id of ['buses', 'route-line', 'route-stops', 'stops']) map.addSource(id, { type: 'geojson', data: empty });
+
+  map.addLayer({ id: 'route-line', type: 'line', source: 'route-line',
+    paint: { 'line-color': '#0b6bcb', 'line-width': 4, 'line-opacity': .65 } });
+  map.addLayer({ id: 'stops', type: 'circle', source: 'stops', minzoom: 13.5,
+    paint: { 'circle-radius': ['interpolate', ['linear'], ['zoom'], 13.5, 3, 17, 7], 'circle-color': '#fff',
+      'circle-stroke-color': '#334155', 'circle-stroke-width': 1.5 } });
+  map.addLayer({ id: 'route-stops', type: 'circle', source: 'route-stops',
+    paint: { 'circle-radius': 5, 'circle-color': '#0b6bcb', 'circle-stroke-color': '#fff', 'circle-stroke-width': 2 } });
+  map.addLayer({ id: 'bus-sel', type: 'circle', source: 'buses', filter: ['==', ['get', 'id'], ''],
+    paint: { 'circle-radius': 17, 'circle-color': 'rgba(11,107,203,.18)', 'circle-stroke-color': '#0b6bcb', 'circle-stroke-width': 2 } });
+  map.addLayer({ id: 'bus-dot', type: 'circle', source: 'buses',
+    paint: { 'circle-radius': ['interpolate', ['linear'], ['zoom'], 9, 4, 13, 8, 17, 12], 'circle-color': SPEED_COLOR,
+      'circle-stroke-color': '#fff', 'circle-stroke-width': 1.5 } });
+  map.addLayer({ id: 'bus-arrow', type: 'symbol', source: 'buses', minzoom: 11.5,
+    layout: { 'icon-image': 'arrow', 'icon-rotate': ['get', 'bearing'], 'icon-rotation-alignment': 'map',
+      'icon-allow-overlap': true, 'icon-ignore-placement': true,
+      'icon-size': ['interpolate', ['linear'], ['zoom'], 11.5, .35, 17, .7] } });
+
+  // One click handler with explicit priority (bus > route stop > stop). Per-layer handlers would
+  // fire once per overlapping layer and race each other.
+  map.on('click', (e) => {
+    const hit = (layers) => map.queryRenderedFeatures(
+      [[e.point.x - 6, e.point.y - 6], [e.point.x + 6, e.point.y + 6]], { layers });
+    let f = hit(['bus-dot', 'bus-arrow']);
+    if (f.length) return selectBus(f[0].properties.id);
+    f = hit(['route-stops', 'stops']);
+    if (f.length) return selectStop(f[0].properties.id);
+  });
+  for (const l of ['bus-dot', 'stops', 'route-stops']) {
+    map.on('mouseenter', l, () => (map.getCanvas().style.cursor = 'pointer'));
+    map.on('mouseleave', l, () => (map.getCanvas().style.cursor = ''));
+  }
+  map.on('moveend', onViewChange);
+  loadRoutes(); onViewChange(); connect(); requestAnimationFrame(frame);
+});
+
+let lastDraw = 0, inView = 0;
+function frame(t) {
+  requestAnimationFrame(frame);
+  if (t - lastDraw < 50) return; // ~20 fps is plenty for gliding dots
+  lastDraw = t;
+  const src = map.getSource('buses'); if (!src) return;
+  const now = performance.now(), feats = [], bounds = map.getBounds();
+  inView = 0;
+  for (const [id, b] of buses) {
+    if (now - b.seen > 150000) { buses.delete(id); continue; }
+    const p = Math.min(1, (now - b.t0) / b.dur);
+    b.lat = b.fromLat + (b.toLat - b.fromLat) * p;
+    b.lon = b.fromLon + (b.toLon - b.fromLon) * p;
+    if (routeFilter && b.route !== routeFilter) continue;
+    if (bounds.contains([b.lon, b.lat])) inView++;
+    feats.push({ type: 'Feature', geometry: { type: 'Point', coordinates: [b.lon, b.lat] },
+      properties: { id, bearing: b.bearing, kph: b.kph, route: b.route || '' } });
+  }
+  src.setData({ type: 'FeatureCollection', features: feats });
+  $('n-view').textContent = inView;
+}
+
+/* ---------------------------------------------------------------- websocket */
+let ws, retry = 0, lastMsg = 0, subTimer = null;
+function setStatus(ok, text) {
+  $('dot').className = 'dot ' + (ok ? 'on' : 'off'); $('status').textContent = text;
+}
+function connect() {
+  ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws');
+  ws.onopen = () => { retry = 0; lastMsg = Date.now(); setStatus(true, 'live'); sendSub(); };
+  ws.onmessage = (ev) => {
+    lastMsg = Date.now();
+    const m = JSON.parse(ev.data);
+    if (m.t === 'hello') {
+      mode = m.mode; $('sim-banner').hidden = mode !== 'sim';
+      setStatus(true, mode === 'sim' ? 'live (simulated)' : 'live');
+    } else if (m.t === 's') {
+      const ids = new Set(m.v.map((r) => r[0]));
+      for (const id of buses.keys()) if (!ids.has(id)) buses.delete(id);
+      m.v.forEach((r) => upsert(r, true));
+    } else if (m.t === 'd') {
+      m.v.forEach((r) => upsert(r, false));
+      m.r.forEach((id) => buses.delete(id));
+    }
+  };
+  ws.onclose = () => {
+    setStatus(false, 'reconnecting…');
+    setTimeout(connect, Math.min(15000, 1000 * 2 ** retry++) * (0.8 + Math.random() * 0.4));
+  };
+  ws.onerror = () => ws.close();
+}
+function sendSub() {
+  if (!ws || ws.readyState !== 1) return;
+  const b = map.getBounds();
+  ws.send(JSON.stringify({ op: 'sub', bbox: [b.getWest(), b.getSouth(), b.getEast(), b.getNorth()],
+    routes: routeFilter ? [routeFilter] : null }));
+}
+setInterval(() => {
+  if (ws && ws.readyState === 1) {
+    ws.send('{"op":"ping"}');
+    if (Date.now() - lastMsg > 45000) ws.close();
+  }
+}, 20000);
+
+/* ---------------------------------------------------------------- viewport -> data */
+let stopsTimer;
+function onViewChange() {
+  clearTimeout(subTimer); subTimer = setTimeout(sendSub, 250);
+  clearTimeout(stopsTimer); stopsTimer = setTimeout(loadStops, 350);
+}
+async function loadStops() {
+  if (map.getZoom() < 13.5) { map.getSource('stops').setData({ type: 'FeatureCollection', features: [] }); return; }
+  const b = map.getBounds();
+  const r = await fetch(`/api/stops?bbox=${b.getWest()},${b.getSouth()},${b.getEast()},${b.getNorth()}`);
+  if (!r.ok) return;
+  const { stops } = await r.json();
+  map.getSource('stops').setData({ type: 'FeatureCollection', features: stops.map((s) => ({
+    type: 'Feature', geometry: { type: 'Point', coordinates: [s.lon, s.lat] }, properties: { id: s.stop_id, name: s.name } })) });
+}
+async function loadRoutes() {
+  const r = await fetch('/api/routes'); if (!r.ok) return;
+  const dl = $('routes');
+  for (const rt of (await r.json()).routes) {
+    const o = document.createElement('option'); o.value = rt.short_name || rt.route_id; o.label = rt.long_name;
+    o.dataset.id = rt.route_id; dl.appendChild(o);
+  }
+}
+$('route').addEventListener('change', (e) => {
+  const v = e.target.value.trim();
+  const opt = [...$('routes').options].find((o) => o.value === v);
+  routeFilter = opt ? opt.dataset.id : null;
+  if (!routeFilter) e.target.value = '';
+  sendSub();
+});
+
+/* ---------------------------------------------------------------- panels */
+const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+function fmtEta(s) { return s < 45 ? 'Due' : s < 90 ? '1 min' : Math.round(s / 60) + ' min'; }
+function fmtRange(lo, hi) { return lo < 45 && hi < 90 ? '' : `${Math.max(1, Math.round(lo / 60))}–${Math.max(1, Math.round(hi / 60))} min`; }
+function etaCell(s, lo, hi) {
+  const td = el('td', 'eta'); const t = el('span', s < 45 ? 'due' : '', fmtEta(s)); td.appendChild(t);
+  const r = fmtRange(lo, hi); if (r) td.appendChild(el('small', '', r)); return td;
+}
+function openPanel() { $('panel').hidden = false; }
+function closePanel() {
+  panelToken++; $('panel').hidden = true; selectedBus = selectedStop = null; clearInterval(panelTimer);
+  map.setFilter('bus-sel', ['==', ['get', 'id'], '']);
+  for (const s of ['route-line', 'route-stops']) map.getSource(s).setData({ type: 'FeatureCollection', features: [] });
+}
+$('close').onclick = closePanel;
+
+async function selectBus(id) {
+  closePanel(); selectedBus = id; openPanel();
+  const token = ++panelToken;
+  map.setFilter('bus-sel', ['==', ['get', 'id'], id]);
+  const refresh = async () => {
+    const r = await fetch('/api/vehicles/' + encodeURIComponent(id));
+    const d = r.ok ? await r.json() : null;
+    if (token !== panelToken) return; // a newer selection superseded this response
+    const body = document.createDocumentFragment();
+    if (!d) { body.appendChild(el('div', 'empty', 'This vehicle is no longer reporting.')); $('panel-body').replaceChildren(body); return; }
+    const h = el('h2'); h.appendChild(el('span', 'badge', d.route_name || d.route_id || '?'));
+    h.appendChild(document.createTextNode(d.headsign ? '→ ' + d.headsign : 'Bus ' + id)); body.appendChild(h);
+    body.appendChild(el('div', 'meta', `Vehicle ${id}` + (d.tracked ? ` · ${Math.round(d.progress * 100)}% of trip` : '')));
+    if (!d.tracked) { body.appendChild(el('div', 'empty', 'No trip match – arrival predictions unavailable.')); $('panel-body').replaceChildren(body); return; }
+    const tb = el('table');
+    for (const s of d.upcoming) {
+      const tr = el('tr'); const td = el('td'); td.appendChild(document.createTextNode(s.name));
+      td.appendChild(el('span', 'sn', (s.distance_m / 1000).toFixed(1) + ' km away')); tr.appendChild(td);
+      tr.appendChild(etaCell(s.eta_s, s.eta_low_s, s.eta_high_s));
+      tr.style.cursor = 'pointer'; tr.onclick = () => selectStop(s.stop_id); tb.appendChild(tr);
+    }
+    body.appendChild(d.upcoming.length ? tb : el('div', 'empty', 'Final stop reached.'));
+    $('panel-body').replaceChildren(body);
+    map.getSource('route-line').setData({ type: 'Feature', geometry: { type: 'LineString', coordinates: d.shape }, properties: {} });
+    map.getSource('route-stops').setData({ type: 'FeatureCollection', features: d.upcoming.map((s) => ({
+      type: 'Feature', geometry: { type: 'Point', coordinates: [s.lon, s.lat] }, properties: { id: s.stop_id } })) });
+  };
+  await refresh(); panelTimer = setInterval(refresh, 5000);
+}
+
+async function selectStop(id) {
+  const keepRoute = selectedBus;
+  clearInterval(panelTimer); selectedStop = id; selectedBus = keepRoute; openPanel();
+  const token = ++panelToken;
+  const refresh = async () => {
+    const r = await fetch(`/api/stops/${encodeURIComponent(id)}/arrivals`);
+    const d = r.ok ? await r.json() : null;
+    if (token !== panelToken) return;
+    const body = document.createDocumentFragment();
+    if (!d) { body.appendChild(el('div', 'empty', 'Stop not found.')); $('panel-body').replaceChildren(body); return; }
+    body.appendChild(el('h2', '', d.stop.name)); body.appendChild(el('div', 'meta', 'Stop ' + d.stop.stop_id + ' · predicted arrivals'));
+    const tb = el('table');
+    for (const a of d.arrivals) {
+      const tr = el('tr'); const td = el('td');
+      td.appendChild(el('span', 'badge', a.route_name));
+      td.appendChild(document.createTextNode(a.headsign ? '→ ' + a.headsign : ''));
+      td.appendChild(el('span', 'sn', `${a.stops_away} stop${a.stops_away === 1 ? '' : 's'} away · ${(a.distance_m / 1000).toFixed(1)} km`));
+      tr.appendChild(td); tr.appendChild(etaCell(a.eta_s, a.eta_low_s, a.eta_high_s));
+      tr.style.cursor = 'pointer'; tr.onclick = () => selectBus(a.vehicle_id); tb.appendChild(tr);
+    }
+    body.appendChild(d.arrivals.length ? tb : el('div', 'empty', 'No approaching buses right now.'));
+    $('panel-body').replaceChildren(body);
+  };
+  await refresh(); panelTimer = setInterval(refresh, 5000);
+}
+
+/* ---------------------------------------------------------------- header stats */
+async function pollStats() {
+  try {
+    const s = await (await fetch('/api/stats')).json();
+    $('n-total').textContent = s.vehicles;
+    const a = s.eta_accuracy;
+    $('eta-acc').firstElementChild.textContent = a && a.samples >= 20 ? `±${Math.round(a.mae_s)}s` : '–';
+  } catch (_) { /* transient */ }
+}
+pollStats(); setInterval(pollStats, 10000);

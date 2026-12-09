@@ -1,0 +1,97 @@
+import pytest
+from conftest import BBOX
+
+from bustracker.eta import SpeedModel
+from bustracker.models import Vehicle
+from bustracker.pipeline import Pipeline
+from bustracker.simulator import FleetSim
+from bustracker.state import VehicleStore
+
+T0 = 1_765_254_600
+
+
+def make(static):
+    return Pipeline(VehicleStore(7), static, SpeedModel(), BBOX)
+
+
+def test_drops_out_of_bounds_and_stale(static):
+    p = make(static)
+    out = p.process([Vehicle("a", 0.0, 0.0, T0), Vehicle("b", 28.6, 77.2, T0)])
+    assert [u.vehicle.id for u in out] == ["b"]
+    assert p.process([Vehicle("b", 28.6001, 77.2, T0)]) == []  # same ts -> replay, dropped
+    assert p.process([Vehicle("b", 28.6001, 77.2, T0 - 5)]) == []  # older -> dropped
+    assert len(p.process([Vehicle("b", 28.6002, 77.2, T0 + 5)])) == 1
+
+
+def test_reports_previous_cell_on_cell_change(static):
+    p = make(static)
+    p.process([Vehicle("b", 28.60, 77.20, T0)])
+    u = p.process([Vehicle("b", 28.75, 77.40, T0 + 10)])[0]
+    assert u.old_cell and u.old_cell != u.vehicle.cell
+
+
+def test_bearing_is_derived_when_missing(static):
+    p = make(static)
+    p.process([Vehicle("b", 28.60, 77.20, T0)])
+    u = p.process([Vehicle("b", 28.60, 77.21, T0 + 10)])[0]
+    assert u.vehicle.bearing == pytest.approx(90, abs=2)
+
+
+def test_fleet_is_tracked_arrivals_count_down_and_model_learns(static, net):
+    p = make(static)
+    sim = FleetSim(net, 40, seed=1, ts0=T0)
+    ts = T0
+    for _ in range(60):
+        ts += 10
+        p.process(sim.step(ts))
+    assert len(p.tracks) >= 35 and p.model.observations > 500
+
+    # pick a stop with an approaching bus and verify the ETA counts down as time passes
+    vid, tr = next(iter(p.tracks.items()))
+    pat = static.pattern(tr.pattern_id)
+    stop = next(s for s in pat.stops if s.dist > tr.dist + 600)
+    a1 = [a for a in p.arrivals_at_stop(stop.stop_id, now=ts) if a.vehicle_id == vid][0]
+    a2 = [a for a in p.arrivals_at_stop(stop.stop_id, now=ts + 30) if a.vehicle_id == vid][0]
+    assert a1.eta_s > 0 and a2.eta_s == pytest.approx(a1.eta_s - 30, abs=2)
+    assert a1.eta_low_s <= a1.eta_s <= a1.eta_high_s
+    assert a1.distance_m == pytest.approx(stop.dist - tr.dist, abs=1)
+
+    d = p.vehicle_detail(vid, now=ts)
+    assert d["tracked"] and d["upcoming"] and d["shape"]
+    etas = [s["eta_s"] for s in d["upcoming"]]
+    assert etas == sorted(etas)
+
+
+def test_arrivals_exclude_buses_that_already_passed(static, net):
+    p = make(static)
+    sim = FleetSim(net, 24, seed=2, ts0=T0)
+    ts = T0
+    for _ in range(40):
+        ts += 10
+        p.process(sim.step(ts))
+    for vid, tr in list(p.tracks.items())[:5]:
+        pat = static.pattern(tr.pattern_id)
+        passed = [s for s in pat.stops if s.dist < tr.dist - 50]
+        for s in passed[-2:]:
+            assert vid not in {
+                a.vehicle_id for a in p.arrivals_at_stop(s.stop_id, now=ts, limit=500) if a.distance_m < 0
+            }
+
+
+def test_expiry_cleans_tracks_and_index(static, net):
+    p = make(static)
+    sim = FleetSim(net, 10, seed=3, ts0=T0)
+    p.process(sim.step(T0 + 10))
+    gone = p.expire(now=T0 + 10 + 1000, max_age_s=180)
+    assert len(gone) >= 8 and not p.tracks and not p.by_pattern and not p.store.by_cell
+
+
+def test_off_route_vehicle_is_not_tracked(static, net):
+    p = make(static)
+    sim = FleetSim(net, 4, seed=4, ts0=T0)
+    vs = sim.step(T0 + 10)
+    v = vs[0]
+    v.lat, v.lon = v.lat + 0.1, v.lon + 0.1  # ~15 km off the shape, still inside the city bbox
+    p.process([v])
+    assert v.id not in p.tracks
+    assert p.store.vehicles[v.id]  # but it's still shown on the map

@@ -1,0 +1,164 @@
+# Delhi Live Bus Tracker
+
+Real-time bus positions for Delhi on a live map, with predicted arrival times at every stop.
+
+It ingests the [Delhi Open Transit Data](https://otd.delhi.gov.in/) **GTFS-realtime** feed, indexes vehicles
+with **H3**, fans position updates out to browsers over **WebSockets** (each client only receives what is in
+its viewport), and predicts ETAs from **historical segment speeds** plus a live congestion signal.
+
+No API key? It runs out of the box on a built-in **simulator** that produces the same artefacts as a real
+agency (a GTFS zip + a stream of positions), so every component is exercised end to end.
+
+```
+                      ┌────────────────────────── one process, or split across replicas ─────────────────────────┐
+ OTD GTFS-rt  ─poll─► │ Bus ──► Pipeline ──► VehicleStore ──► Hub ──► WebSocket clients (MapLibre UI)             │
+ (or simulator)       │ local/   validate      H3 cell index   cell → subscribers                                  │
+                      │ Redis    dedupe        by_cell         serialize once, bounded queues                      │
+                      │          map-match ─► SpeedModel ─► ETA   (REST: /api/stops/{id}/arrivals, /api/vehicles/…)│
+                      └─────────────────────────────────────────────────────────────────────────────────────────┘
+ Static GTFS ─load once─► SQLite (patterns, stop distances along shape)        /metrics ─► Prometheus
+```
+
+## Quick start
+
+```bash
+python -m venv .venv && . .venv/bin/activate
+pip install -e ".[dev]"
+bustracker serve            # http://localhost:8000  (simulator mode, no key needed)
+```
+
+or with Docker: `docker compose up --build`.
+
+First start in sim mode takes ~10 s: it builds a synthetic network and pre-trains the ETA model on 24 h of
+simulated traffic (cached in `./data` afterwards).
+
+### Going live with real Delhi data
+
+1. Register at <https://otd.delhi.gov.in/> and get an API key.
+2. Copy `.env.example` → `.env` and set `OTD_API_KEY`, plus `GTFS_STATIC_URL` (or download the static zip and set
+   `GTFS_STATIC_PATH`).
+3. `docker compose up --build` – `MODE` flips to `live` automatically when a key is present.
+
+> ⚠️ **Verify the endpoints.** The portal was not reachable from the environment this project was built in, so the
+> live path was tested against GTFS-rt protobuf fixtures and a mocked HTTP transport, **not** the real service.
+> The default `VEHICLE_POSITIONS_URL` and the `?key=` auth parameter follow the portal's documented pattern, but
+> confirm both (and the static-feed URL) in the portal's API docs after registering; every URL is an env var.
+> Also check the portal's terms of use for attribution/rate-limit requirements.
+
+## Deploy
+
+| Target | How |
+|---|---|
+| Any Docker host | `docker compose up -d --build` |
+| Render | New → Blueprint → this repo (`render.yaml`) |
+| Fly.io | `fly launch --copy-config --no-deploy && fly volumes create bt_data --size 1 && fly deploy` |
+| Scaled | `docker compose --profile scale up --build --scale web=3` (nginx → N web replicas ← Redis ← 1 poller) |
+
+The container runs as a non-root user, has a `HEALTHCHECK`, honours `$PORT`, serves liveness at `/healthz`,
+readiness at `/readyz` (503 until the first batch is processed) and Prometheus metrics at `/metrics`.
+All front-end assets (including MapLibre) are vendored – no third-party CDN at runtime other than map tiles.
+
+> The Dockerfile/compose/Render/Fly files are written but the image **was not built in the authoring sandbox**
+> (no Docker daemon). What was verified: a clean wheel build + install runs `bustracker serve` and serves all
+> assets; the Redis topology (separate poller and web processes through a real `redis-server`) works.
+> CI (`.github/workflows/ci.yml`) builds the image and smoke-tests it on every push.
+
+## How it works
+
+### Ingestion & stream processing (`feed.py`, `pipeline.py`, `bus.py`)
+* Polls `VehiclePositions.pb` every 10 s with exponential backoff + jitter; garbage/5xx payloads are counted and
+  survived (tested).
+* Per position: bounds check → drop replays (`ts <= last ts`, common in AVL feeds) → derive bearing if absent →
+  upsert → **map-match** onto the trip's shape and update progress.
+* The `Bus` abstraction is in-process by default. With `REDIS_URL`, one replica polls and **every** replica
+  consumes the same Redis stream and builds identical state – so web replicas scale horizontally and no replica
+  needs a shared database.
+
+### Geospatial indexing (`geo.py`, `state.py`)
+* Vehicles are indexed by **H3 res-7** cell (~1.2 km edge). A viewport is converted to a covering cell set
+  (padded one cell, hard-capped so one client can't cause unbounded work).
+* Routes are matched with a windowed polyline projection (previous progress as hint), so loops and
+  out-and-back shapes don't snap to the wrong leg; off-route (>400 m) vehicles stay on the map but aren't
+  ETA-tracked.
+
+### WebSocket fan-out (`hub.py`)
+* Inverted index **cell → subscribed clients**: routing a vehicle costs O(subscribers of its cell), not O(all clients).
+* Each vehicle row is JSON-encoded **once** per batch; a client frame is a byte-join of the rows it needs.
+* Bounded per-client queues. A slow consumer has its backlog dropped and gets a fresh viewport **snapshot** (deltas
+  are superseded by newer state anyway); a client blocked past `SEND_TIMEOUT_S` is disconnected.
+* Vehicles leaving a viewport are explicitly removed client-side; subscription changes are token-bucket
+  rate-limited; messages are size-capped and malformed input is ignored.
+
+### ETA model (`eta.py`)
+* Route shapes are cut into 400 m bins. From consecutive pings of each bus the model learns **pace** (s/m) per
+  bin and **hour-of-week bucket** (weekday/weekend × hour, IST). *Pace*, not speed, because travel time is additive
+  in pace; and a **ratio of sums** (Σtime/Σdistance) so a 40 s stop that covers 0 m is not lost.
+* Estimates are **hierarchically shrunk**: bin|hour → shape|hour → city|hour → city → prior, so a never-seen
+  bin degrades gracefully instead of guessing.
+* **Live layer:** a decaying per-bin pool of *observed vs. expected* time lets buses behind an incident warn buses
+  approaching it (a per-bus correction can't – a bus only feels congestion once inside it). The ratio is
+  shrunk towards 1 when evidence is thin, and fades with age.
+* Output: ETA plus an ~80 % interval. Dwell time is not modelled separately – it is already inside observed pace.
+* **Self-measured accuracy:** the pipeline records its own next-stop predictions and scores them when the bus
+  actually arrives → `bt_eta_abs_error_seconds` histogram and `/api/stats` (`eta_accuracy`), shown in the UI header.
+
+## Measured results
+
+**ETA backtest** (`bustracker backtest`; prequential, 120 simulated buses/24 routes, trained on one weekday,
+evaluated 08:00–11:00 next weekday; MAE in seconds for predictions 1–10 min ahead):
+
+| horizon | constant-speed baseline | history | history + live |
+|---|---:|---:|---:|
+| 1–2 min | 40.2 | 33.1 | 33.0 |
+| 2–5 min | 52.4 | 31.3 | 32.4 |
+| 5–10 min | 71.5 | 41.7 | 41.7 |
+| **overall** | **68.0** | **40.0** | **39.9** |
+
+Honest reading: historical pace cuts error by ~41 % vs. the baseline. The live layer is **roughly neutral on this
+simulator** (random incidents are rare there); its mechanism is covered by a unit test rather than claimed as a
+measured gain. The absolute numbers are for *simulated* traffic and say nothing about real Delhi accuracy – that
+needs recorded real feed data (see Roadmap). With sparse data (2–3 buses per pattern, one training day) the model
+does **not** beat the baseline; the tests use a realistic density for that reason. Hyper-parameters (shrinkage K,
+live shrink) were chosen with this harness.
+
+**Fan-out load test** (`scripts/loadtest.py`): 1,000 concurrent WebSocket clients with random viewports, 1,453
+buses updating **every second** (10× the real feed rate): 0 errors, 0 resyncs, ~1,100 msgs/s, ~35 KB/s per client,
+server at ~0.8 core / 257 MB RSS, routing+serialization ≈ 55 ms per batch. Server and load generator shared one
+small machine, so this is conservative for the server but not a substitute for testing your own hardware.
+
+## API
+
+| | |
+|---|---|
+| `GET /api/vehicles?bbox=w,s,e,n&route=ID` | snapshot; rows `[id, lat, lon, bearing, speed_mps, route, ts]` |
+| `GET /api/vehicles/{id}` | route, headsign, trip progress, next stops with ETA ± range, shape |
+| `GET /api/stops?bbox=w,s,e,n` | stops in a viewport |
+| `GET /api/stops/{id}/arrivals` | approaching buses sorted by ETA |
+| `GET /api/routes`, `/api/stats` | routes; feed age, model size, live ETA accuracy |
+| `WS /ws` | `{"op":"sub","bbox":[w,s,e,n],"routes":["R101"]}` → `{"t":"s",…}` snapshot, then `{"t":"d","v":[rows],"r":[removed ids]}` deltas; `{"op":"ping"}` → `{"t":"pong"}` |
+
+## Configuration
+All via environment variables – see [`.env.example`](.env.example) (mode, OTD key/URLs, poll interval, H3 resolution,
+Redis, limits, CORS, geo bounding box).
+
+## Development
+```bash
+make test        # 52 tests: geometry, GTFS-rt parsing, loader, ETA maths, pipeline, hub, API+WebSocket, Redis bus
+make lint
+make backtest    # ETA vs baseline
+make loadtest    # needs a running server
+```
+Layout: `src/bustracker/{feed,bus,pipeline,state,geo,hub,eta,gtfs_static,simulator,app,cli}.py`,
+UI in `src/bustracker/static/`.
+
+## Known limitations / roadmap
+* **No real-data accuracy figure yet.** Next step: record a week of the live feed and replay it through the
+  backtest harness; re-tune K and the live constants on real traffic.
+* ETA segments are keyed per route-shape. Keying bins by **H3 cell + heading** would let different routes sharing a
+  road share congestion evidence (the biggest modelling upgrade).
+* History lives in SQLite per replica; for multi-region or long retention use Postgres/Timescale.
+* The static feed is loaded into memory during import; very large feeds may need a streaming/sorted approach.
+* No REST authentication/rate limiting – put it behind a gateway (nginx/Cloudflare) for public deployment.
+* Simulated routes are smooth curves between landmarks, not road-snapped. Basemap tiles come from CARTO's free
+  tier; swap in your own tile source for production traffic.
+* Consume the GTFS-rt **TripUpdates** feed (when available) to blend agency predictions with the model.
