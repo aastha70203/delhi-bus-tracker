@@ -62,11 +62,13 @@ First start in sim mode takes ~10 s: it builds a synthetic network and pre-train
 simulated traffic (cached in `./data` afterwards).
 
 ### Going live with real Delhi data
-Live mode needs two things from the [OTD portal](https://otd.delhi.gov.in/): an **API key** (register on the site) and the
-**static GTFS** zip (stops/routes/shapes/trips) that goes with the real-time feed.
+Live mode needs two things from the [Delhi Transport Stack](https://delhi.transportstack.in/) (the former OTD portal): an
+**API key** and the **static GTFS** zip (stops/routes/shapes/trips) that goes with the real-time feed.
 
-1. Register at <https://otd.delhi.gov.in/> and copy your API key.
-2. On the portal's *Static Data* page, copy the **direct download link** of the GTFS zip.
+1. Register at <https://delhi.transportstack.in/>, open *Data & Services* → **Delhi Buses: GTFS-RT feed** and subscribe.
+   On approval the **API key is emailed to you** (sent as the `x-api-key` header).
+2. Open **Delhi Buses: GTFS Static Data**, request it and click *Download Now*. The file needs your login, so host the zip
+   somewhere public-by-URL (or mount it and set `GTFS_STATIC_PATH`) and use that as the link.
 3. Set environment variables (`.env` locally, or *Environment* in Render):
    `OTD_API_KEY=<your key>`, `GTFS_STATIC_URL=<that link>`. Leave `MODE` unset (it becomes `live` when a key is present)
    and remove any old `MODE=sim`.

@@ -62,7 +62,7 @@ class Runtime:
         s = self.settings
         dest = s.data_dir / "gtfs_download.zip"
         url = s.gtfs_static_url
-        params = {"key": s.otd_api_key} if s.otd_api_key and "key=" not in url else {}  # type: ignore[operator]
+        params = {"key": s.otd_api_key} if s.otd_api_key and "otd.delhi.gov.in" in url and "key=" not in url else {}  # type: ignore[operator]
         log.info("downloading static GTFS from %s", url.split("?")[0])  # type: ignore[union-attr]
         async with httpx.AsyncClient(timeout=httpx.Timeout(30, read=300), follow_redirects=True) as client:
             async with client.stream("GET", url, params=params) as r:  # type: ignore[arg-type]

@@ -45,7 +45,7 @@ def run_live(tmp_path, monkeypatch, zip_path, **feed_opts):
     seen = {"keys": []}
 
     def handler(req: httpx.Request) -> httpx.Response:
-        seen["keys"].append(req.url.params.get("key"))
+        seen["keys"].append(req.headers.get("x-api-key"))
         if req.headers.get("x-fail"):
             return httpx.Response(503)
         return httpx.Response(200, content=feed_bytes(sim.step(time.time()), **feed_opts))

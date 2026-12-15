@@ -66,9 +66,15 @@ class FeedClient:
     ):
         self.url = url
         self.ts_offset_s = ts_offset_s
-        # Don't add ?key= twice if the configured URL already carries it.
-        self.params = {"key": api_key} if api_key and "key=" not in url else {}
-        self._http = httpx.AsyncClient(timeout=timeout_s, headers={"User-Agent": "bustracker/1.0"}, transport=transport)
+        # Delhi Transport Stack authenticates with an `x-api-key` header. The legacy
+        # otd.delhi.gov.in endpoint used `?key=`, so keep that for that host only.
+        headers = {"User-Agent": "bustracker/1.0"}
+        self.params: dict[str, str] = {}
+        if api_key:
+            headers["x-api-key"] = api_key
+            if "otd.delhi.gov.in" in url and "key=" not in url:
+                self.params = {"key": api_key}
+        self._http = httpx.AsyncClient(timeout=timeout_s, headers=headers, transport=transport)
 
     async def fetch(self) -> list[Vehicle]:
         r = await self._http.get(self.url, params=self.params)

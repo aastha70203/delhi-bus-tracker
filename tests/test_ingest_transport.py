@@ -27,7 +27,7 @@ async def test_fetch_sends_api_key_and_parses():
     seen = {}
 
     def handler(req: httpx.Request) -> httpx.Response:
-        seen["key"] = req.url.params.get("key")
+        seen["key"] = req.headers.get("x-api-key")
         seen["ua"] = req.headers["user-agent"]
         return httpx.Response(200, content=feed_bytes())
 

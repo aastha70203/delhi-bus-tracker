@@ -6,7 +6,10 @@ import os
 from dataclasses import dataclass, field
 from pathlib import Path
 
-DEFAULT_VP_URL = "https://otd.delhi.gov.in/api/realtime/VehiclePositions.pb"
+DEFAULT_VP_URL = (
+    "https://delhi.transportstack.in/api/dataset/otd/get-file"
+    "?agency=delhi-buses&category=realtime_gtfs&filename=VehiclePositions.pb"
+)
 
 
 def _bool(name: str, default: bool) -> bool:
