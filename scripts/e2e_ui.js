@@ -30,12 +30,12 @@ const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR
   await p.waitForSelector('#pl-to-sug li[tabindex]'); await p.click('#pl-to-sug li[tabindex]');
   await p.click('#pl-go'); await p.waitForSelector('#pl-results .card', { timeout: 10000 });
   const cards = await p.locator('#pl-results .card').count(); ok(cards >= 1, `leave-now results: ${cards} option(s)`);
-  // tentative arrival summary for the selected bus
-  await p.waitForSelector('#pl-eta .eta-big');
-  const etaTxt = (await p.innerText('#pl-eta')).replace(/\n+/g, ' | ');
-  ok(/tentative arrival/i.test(etaTxt) && /\d{1,2}:\d{2}/.test(etaTxt) && /to reach/.test(etaTxt), 'arrival summary shown: ' + etaTxt.slice(0, 120));
+  // arrival time + fare are small print inside the card (no separate big box)
+  ok((await p.locator('#pl-eta').count()) === 0, 'no separate arrival box');
+  const cardTxt = (await p.locator('#pl-results .card').first().innerText()).replace(/\n+/g, ' | ');
+  ok(/Reach .* by \d{1,2}:\d{2}/.test(cardTxt) && /likely/.test(cardTxt), 'arrival time shown in the card: ' + cardTxt.slice(0, 100));
+  ok(/Fare about ₹\d+ non-AC/.test(cardTxt), 'fare shown in the card');
   const o0 = await p.evaluate(() => PL.results.options[0]);
-  ok(etaTxt.includes(o0.route_name), 'summary names the selected bus');
   // clicking a bus on the map shows when THAT bus reaches From / To
   await p.evaluate((vid) => selectBus(vid), o0.vehicle_id); await p.waitForSelector('#panel .eta-sum', { timeout: 8000 });
   const busEta = (await p.innerText('#panel .eta-sum')).replace(/\n+/g, ' | ');

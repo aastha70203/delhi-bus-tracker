@@ -86,6 +86,17 @@ Live mode needs two things from the [Delhi Transport Stack](https://delhi.transp
    `GTFS_STATIC_URL=github:<owner>/<repo>@<tag>/<file>.zip` plus `GTFS_STATIC_TOKEN=<fine-grained token, Contents: read-only>`.
    Or commit the zip to a private repo and use `GTFS_STATIC_URL=github-file:<owner>/<repo>@main/data/<file>.zip`
    (same token). Alternatively mount it and set `GTFS_STATIC_PATH`.
+
+   **Fast start (recommended on small hosts).** Parsing the zip takes minutes on a shared free-tier CPU. Build the
+   ready-to-use database once and host *that* privately instead (10 MB, installs in well under a second):
+
+   ```bash
+   bustracker build-static delhi_buses_static_gtfs_v1.zip static.sqlite.gz
+   ```
+
+   Then point `GTFS_STATIC_URL` at the `.sqlite.gz` (same `github-file:` link and token as above). The server detects
+   whether it was given a zip or a prebuilt database. A prebuilt file made by an older version is refused with a clear
+   message; rebuild it after upgrading.
 3. Set environment variables (`.env` locally, or *Environment* in Render):
    `OTD_API_KEY=<your key>`, `GTFS_STATIC_URL=<that link>`. Leave `MODE` unset (it becomes `live` when a key is present)
    and remove any old `MODE=sim`.

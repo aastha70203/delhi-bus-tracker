@@ -16,6 +16,7 @@
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ctext y='.9em' font-size='90'%3E%F0%9F%9A%8C%3C/text%3E%3C/svg%3E">
   <link rel="stylesheet" href="/static/vendor/maplibre-gl.css">
   <link rel="stylesheet" href="/static/style.css">
+  <link rel="stylesheet" href="/static/icons.css">
 </head>
 <body>
   <div id="map" role="application" aria-label="Live map of Delhi buses"></div>
@@ -26,19 +27,12 @@
         <path fill="var(--logo-fg)" fill-rule="evenodd" d="M6 7.2C6 6 7 5 8.2 5h7.6C17 5 18 6 18 7.2V15a1 1 0 0 1-1 1h-.4v1.3a.9.9 0 0 1-1.8 0V16H9.2v1.3a.9.9 0 0 1-1.8 0V16H7a1 1 0 0 1-1-1V7.2Zm2 .3v3.2h8V7.5H8Zm.9 5.7a.95.95 0 1 0 0 1.9.95.95 0 0 0 0-1.9Zm6.2 0a.95.95 0 1 0 0 1.9.95.95 0 0 0 0-1.9Z"/></svg>
       <div>
         <h1>Delhi Live Bus Tracker</h1>
-        <div class="sub"><span id="dot" class="dot off"></span><span id="status">connecting…</span></div>
+        <div class="sub"><span id="dot" class="dot off"></span><span id="status">connecting…</span><span class="nview"><b id="n-view">0</b> buses in view</span></div>
       </div>
     </div>
     <div class="controls">
       <button id="btn-plan" class="primary" aria-expanded="false">Plan trip</button>
-      <input id="route" list="routes" placeholder="Route…  press /" autocomplete="off" aria-label="Filter by route">
-      <datalist id="routes"></datalist>
       <button id="theme" class="icon-btn" title="Switch light / dark theme" aria-label="Switch light or dark theme"><svg viewBox="0 0 20 20" width="16" height="16" aria-hidden="true"><circle cx="10" cy="10" r="7.2" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M10 2.8a7.2 7.2 0 0 1 0 14.4z" fill="currentColor"/></svg></button>
-    </div>
-    <div class="stats">
-      <div><b id="n-view">0</b><span>in view</span></div>
-      <div><b id="n-total">0</b><span>citywide</span></div>
-      <div id="eta-acc" title="Mean absolute error of recent next-stop ETAs"><b>–</b><span>ETA error</span></div>
     </div>
   </header>
 
@@ -54,13 +48,13 @@
     <section id="pane-plan">
       <div class="field"><label for="pl-from">From</label>
         <div class="row"><input id="pl-from" placeholder="Search a bus stop…" autocomplete="off">
-          <button id="pl-from-gps" title="Stops nearest to me" aria-label="Stops nearest to my location">📍</button>
-          <button id="pl-from-map" title="Pick a stop on the map" aria-label="Pick boarding stop on map">🗺</button></div>
+          <button id="pl-from-gps" title="Stops nearest to me" aria-label="Stops nearest to my location"><i class="ic" data-ic="locate"></i></button>
+          <button id="pl-from-map" title="Pick a stop on the map" aria-label="Pick boarding stop on map"><i class="ic" data-ic="map"></i></button></div>
         <ul class="suggest" id="pl-from-sug" hidden></ul></div>
-      <button id="pl-swap" class="swap" title="Swap" aria-label="Swap start and destination">⇅</button>
+      <button id="pl-swap" class="swap" title="Swap" aria-label="Swap start and destination"><i class="ic" data-ic="swap"></i></button>
       <div class="field"><label for="pl-to">To</label>
         <div class="row"><input id="pl-to" placeholder="Search a bus stop…" autocomplete="off">
-          <button id="pl-to-map" title="Pick a stop on the map" aria-label="Pick destination stop on map">🗺</button></div>
+          <button id="pl-to-map" title="Pick a stop on the map" aria-label="Pick destination stop on map"><i class="ic" data-ic="map"></i></button></div>
         <ul class="suggest" id="pl-to-sug" hidden></ul></div>
       <div class="field"><label>When</label>
         <div class="row when">
@@ -76,9 +70,10 @@
 
     <section id="pane-find" hidden>
       <div class="field"><label for="fd-route">Bus number</label>
-        <div class="row"><input id="fd-route" list="routes" placeholder="e.g. 101" autocomplete="off">
-          <button id="fd-go" class="primary">Show</button></div></div>
-      <button id="fd-here" class="wide">📍 Which bus am I on?</button>
+        <div class="row"><input id="fd-route" placeholder="e.g. 411" autocomplete="off" inputmode="search" enterkeyhint="search">
+          <button id="fd-go" class="primary">Show</button></div>
+        <ul class="suggest" id="fd-sug" hidden></ul></div>
+      <button id="fd-here" class="wide"><i class="ic" data-ic="locate"></i> Which bus am I on?</button>
       <div id="fd-results" aria-live="polite"></div>
     </section>
   </aside>
@@ -94,9 +89,9 @@
     <div class="tr-foot">
       <label>Updates <select id="tr-int"><option value="0">off</option><option value="30">30 s</option>
         <option value="60" selected>1 min</option><option value="120">2 min</option><option value="300">5 min</option></select></label>
-      <label><input type="checkbox" id="tr-notify"> 🔔 Alerts</label>
-      <label><input type="checkbox" id="tr-voice"> 🔊 Voice</label>
-      <label><input type="checkbox" id="tr-follow" checked> 🎯 Follow</label>
+      <label><input type="checkbox" id="tr-notify"><i class="ic" data-ic="bell"></i> Alerts</label>
+      <label><input type="checkbox" id="tr-voice"><i class="ic" data-ic="volume"></i> Voice</label>
+      <label><input type="checkbox" id="tr-follow" checked><i class="ic" data-ic="target"></i> Follow</label>
       <span id="tr-last"></span>
     </div>
   </section>

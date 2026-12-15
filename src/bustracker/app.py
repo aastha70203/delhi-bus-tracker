@@ -6,7 +6,6 @@ import asyncio
 import contextlib
 import logging
 import time
-import zipfile
 from contextlib import asynccontextmanager
 from dataclasses import asdict
 from pathlib import Path
@@ -26,7 +25,7 @@ from .bus import make_bus
 from .config import Settings
 from .eta import SpeedModel
 from .feed import FeedClient, poll_loop
-from .gtfs_static import StaticData, load_gtfs_zip
+from .gtfs_static import StaticData, install_prebuilt_db, load_gtfs_zip, sniff_static_file
 from .hub import Hub
 from .pipeline import Pipeline
 from .planner import MAX_HORIZON_S, plan
@@ -117,7 +116,7 @@ class Runtime:
     # ------------------------------------------------------------ static data
     async def _download_static(self) -> Path:
         s = self.settings
-        dest = s.data_dir / "gtfs_download.zip"
+        dest = s.data_dir / "gtfs_download.bin"
         url = s.gtfs_static_url
         params = {"key": s.otd_api_key} if s.otd_api_key and "otd.delhi.gov.in" in url and "key=" not in url else {}  # type: ignore[operator]
         headers: dict[str, str] = {}
@@ -147,9 +146,9 @@ class Runtime:
                 with open(dest, "wb") as f:
                     async for chunk in r.aiter_bytes(1 << 20):
                         f.write(chunk)
-        if not zipfile.is_zipfile(dest):
-            raise RuntimeError("GTFS_STATIC_URL did not return a zip file (login page or wrong link?)")
-        log.info("static GTFS downloaded: %.1f MB", dest.stat().st_size / 1e6)
+        if sniff_static_file(dest) == "unknown":
+            raise RuntimeError("GTFS_STATIC_URL returned neither a GTFS zip nor a prebuilt database (wrong link?)")
+        log.info("static data downloaded: %.1f MB", dest.stat().st_size / 1e6)
         return dest
 
     async def prepare_static(self) -> None:
@@ -165,7 +164,13 @@ class Runtime:
                 await asyncio.to_thread(load_gtfs_zip, s.gtfs_static_path, s.static_db)
             elif s.gtfs_static_url:
                 zpath = await self._download_static()
-                await asyncio.to_thread(load_gtfs_zip, zpath, s.static_db)
+                t0 = time.time()
+                if sniff_static_file(zpath) == "zip":
+                    await asyncio.to_thread(load_gtfs_zip, zpath, s.static_db)
+                else:  # prebuilt database: no parsing, just unpack
+                    counts = await asyncio.to_thread(install_prebuilt_db, zpath, s.static_db)
+                    log.info("installed prebuilt static database %s", counts)
+                log.info("static database ready in %.1fs", time.time() - t0)
                 zpath.unlink(missing_ok=True)
             else:
                 log.warning("no static GTFS configured: map works, ETAs/stops disabled")
@@ -461,11 +466,24 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         rt = rt_of(request)
         return {"routes": rt.static.routes() if rt.static else []}
 
+    @app.get("/api/routes/search")
+    async def route_search(
+        request: Request, q: str = Query(min_length=1, max_length=20), limit: int = Query(20, le=50)
+    ):
+        """Bus numbers matching what the rider typed, with how many buses are running on each."""
+        rt = rt_of(request)
+        assert rt.pipeline
+        found = rt.static.search_routes(q.strip(), limit) if rt.static else []
+        by_route = rt.pipeline.buses_by_route()
+        return {"routes": [{**r, "buses": by_route.get(r["route_id"], 0)} for r in found]}
+
     @app.get("/api/routes/{route_key}")
     async def route_detail(request: Request, route_key: str):
         rt = rt_of(request)
         assert rt.pipeline
         r = rt.static.find_route(route_key) if rt.static else None
+        if r is None and rt.static:
+            r = next(iter(rt.static.routes_for_number(route_key)), None)
         d = rt.pipeline.route_detail(r["route_id"]) if r else None
         if d is None:
             raise HTTPException(404, "no such bus number")

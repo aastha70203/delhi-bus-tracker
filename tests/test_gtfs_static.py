@@ -2,6 +2,8 @@ import csv
 import io
 import zipfile
 
+import pytest
+
 from bustracker.gtfs_static import StaticData, load_gtfs_zip
 
 
@@ -87,3 +89,44 @@ def test_loader_synthesises_shape_when_missing(tmp_path):
     load_gtfs_zip(_zip(tmp_path, False), tmp_path / "db.sqlite")
     p = StaticData(tmp_path / "db.sqlite").pattern_for_trip("t1")
     assert p.shape_key.startswith("synth:") and p.line.length > 1000
+
+
+def test_prebuilt_database_roundtrip_and_schema_guard(static, tmp_path):
+    import sqlite3
+
+    from bustracker.gtfs_static import (
+        SCHEMA_VERSION,
+        StaticData,
+        export_prebuilt_db,
+        install_prebuilt_db,
+        sniff_static_file,
+    )
+
+    gz = tmp_path / "s.sqlite.gz"
+    export_prebuilt_db(static.db_path, gz)
+    assert sniff_static_file(gz) == "sqlite-gz"
+    counts = install_prebuilt_db(gz, tmp_path / "out" / "static.sqlite")
+    assert counts["routes"] == static.counts()["routes"]
+    copy = StaticData(tmp_path / "out" / "static.sqlite")
+    assert copy.counts() == static.counts() and len(copy.all_stops()) == len(static.all_stops())
+
+    old = tmp_path / "old.sqlite"
+    old.write_bytes((tmp_path / "out" / "static.sqlite").read_bytes())
+    con = sqlite3.connect(old)
+    con.execute("UPDATE meta SET value='0' WHERE key='schema'")
+    con.commit()
+    con.close()
+    with pytest.raises(RuntimeError, match="schema"):
+        install_prebuilt_db(old, tmp_path / "x.sqlite")
+    assert SCHEMA_VERSION
+
+
+def test_route_search_matches_numbers_the_way_riders_type_them(static):
+    rows = static.routes()
+    name = rows[0]["short_name"]
+    assert any(r["route_id"] == rows[0]["route_id"] for r in static.search_routes(name))
+    assert any(r["route_id"] == rows[0]["route_id"] for r in static.routes_for_number(name))
+    assert static.search_routes("zzzz-nope") == []
+    # a shorter number must not pull in a longer one ("1" is not "10x")
+    for r in static.routes_for_number(name[:1]):
+        assert not r["short_name"][1:2].isdigit()

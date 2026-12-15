@@ -42,11 +42,6 @@ h1{font-size:15px;font-weight:650;letter-spacing:-.02em;margin:0;line-height:1.1
 .dot.on{background:var(--green);animation:pulse 2s ease-out infinite}.dot.off{background:var(--red)}
 @keyframes pulse{0%{box-shadow:0 0 0 0 color-mix(in srgb,var(--green) 55%,transparent)}100%{box-shadow:0 0 0 8px transparent}}
 .controls{display:flex;gap:8px;align-items:center}
-.controls input{padding:7px 10px;width:150px;border-radius:var(--r-md)}
-.stats{display:flex;gap:4px}
-.stats div{display:flex;flex-direction:column;align-items:flex-start;min-width:62px;padding:2px 10px;border-left:.5px solid var(--line)}
-.stats b{font-size:20px;font-weight:600;letter-spacing:-.03em;font-variant-numeric:tabular-nums;line-height:1.1}
-.stats span{font-size:10px;color:var(--muted);text-transform:uppercase;letter-spacing:.07em;font-weight:600}
 
 /* ---------- buttons ---------- */
 button.primary{background:var(--accent);color:var(--accent-fg);border:0;border-radius:var(--r-md);padding:7px 14px;font-weight:600}
@@ -126,7 +121,7 @@ td .sn{display:block;color:var(--muted);font-size:12px}
 .card .total{text-align:right;font-weight:700;font-size:15px;letter-spacing:-.02em;font-variant-numeric:tabular-nums}
 .card .total small{display:block;font-weight:400;font-size:11px;color:var(--muted);letter-spacing:0}
 .steps{list-style:none;margin:8px 0;padding:0;font-size:13px}
-.steps li{padding:3px 0 3px 22px;position:relative}.steps li::before{content:attr(data-i);position:absolute;left:0}
+.steps li{padding:3px 0 3px 24px;position:relative}
 .steps .est{color:var(--warn-fg)}.steps .live{color:var(--green);font-weight:600}
 .card .btns{display:flex;gap:6px}
 .card .btns button{flex:1;padding:7px;border-radius:var(--r-md);border:0;background:var(--surface);font-weight:500}
@@ -211,8 +206,8 @@ td .sn{display:block;color:var(--muted);font-size:12px}
   html,body{font-size:14px}
   input,select,textarea{font-size:16px} /* below 16px iOS Safari zooms the page when a field is focused */
 
-  /* top bar: brand + actions on row 1, route filter + live counts on row 2 */
-  #topbar{display:grid;grid-template-columns:1fr auto auto;grid-template-areas:"brand plan theme" "filter filter stats";gap:8px 8px;
+  /* top bar: one row — brand + live status, Plan trip, theme */
+  #topbar{display:grid;grid-template-columns:1fr auto auto;grid-template-areas:"brand plan theme";gap:8px;
     top:calc(8px + var(--safe-t));left:calc(8px + var(--safe-l));right:calc(8px + var(--safe-r));max-width:none;padding:8px 10px;align-items:center}
   .brand{grid-area:brand;margin:0;min-width:0}
   .brand h1{font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -222,11 +217,6 @@ td .sn{display:block;color:var(--muted);font-size:12px}
   .controls{display:contents}
   #btn-plan{grid-area:plan;min-height:38px}
   #theme{grid-area:theme}
-  #route{grid-area:filter;width:100%;min-height:40px}
-  .stats{grid-area:stats;gap:0}
-  .stats div{min-width:0;padding:0 8px}
-  .stats b{font-size:16px}
-  #eta-acc{display:none}
 
   /* map buttons sit top right, under the bar */
   .maplibregl-ctrl-top-right{top:calc(var(--topbar-h) + 16px + var(--safe-t));right:calc(4px + var(--safe-r))}
@@ -270,15 +260,30 @@ td .sn{display:block;color:var(--muted);font-size:12px}
   body.sheet-open .maplibregl-ctrl-bottom-right,body.tracking .maplibregl-ctrl-bottom-right{display:none}
 }
 @media (max-width:700px) and (max-height:420px){ /* tiny landscape-ish phones */
-  #topbar{grid-template-areas:"brand plan theme" "filter filter stats"}
   #planner.expanded,#panel.expanded{--sheet-h:80vh;--sheet-h:80dvh}
 }
 @media (min-width:701px) and (max-height:520px){ /* landscape phones keep the desktop layout but tighter */
   #topbar{padding:6px 12px}#planner{top:calc(64px + var(--safe-t))}
-  .stats b{font-size:16px}
 }
 
 /* journeys with a change of bus */
 .steps li.chg{color:var(--accent);font-weight:600}
 .card .top small.chg{color:var(--accent);font-weight:600;white-space:nowrap}
 .card .top .badge+ .badge{margin-left:0}
+
+.nview{color:var(--muted)}.nview::before{content:"·";margin:0 6px}.nview b{font-weight:600;color:var(--fg);font-variant-numeric:tabular-nums}
+
+/* small print inside result cards: arrival window and fare */
+.fine{font-size:11.5px;color:var(--muted);margin:3px 0 0;line-height:1.35}
+.fine b{color:var(--fg);font-weight:600}
+.fine .ic{width:1em;height:1em;vertical-align:-.12em}
+.card .top .ttl{display:flex;flex-wrap:wrap;align-items:center;gap:4px 6px}
+.card .top .ttl .ic.arrow{width:.95em;height:.95em;color:var(--muted)}
+.card .steps{margin-top:8px}
+
+/* arrival info in the bus panel: small print, not a headline */
+#panel .eta-sum{padding:8px 10px;margin:8px 0}
+#panel .eta-lbl{font-size:9.5px}
+#panel .eta-big{font-size:15px;font-weight:650;letter-spacing:-.01em}
+#panel .eta-sub{font-size:11.5px}
+#panel .eta-parts{font-size:11.5px;margin-top:3px}

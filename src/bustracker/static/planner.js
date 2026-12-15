@@ -15,6 +15,7 @@ const h = (tag, props = {}, ...kids) => {
   for (const k of kids.flat()) if (k != null && k !== false) e.append(k);
   return e;
 };
+const ico = (n) => h('i', { class: 'ic', 'data-ic': n });
 const fmtDur = (s) => {
   const m = Math.round(s / 60);
   if (m < 1) return '<1 min';
@@ -158,9 +159,8 @@ function showStopList(kind, items, heading) {
   const sug = $(`pl-${kind}-sug`);
   const choose = (f) => { sug.hidden = true; sug.replaceChildren(); setPoint(kind, f); };
   const rows = items.map((f) => h('li', {
-    tabindex: '0', text: `🚏 ${f.label}` + (f.d == null ? '' : ` · ${fmtKm(f.d)}`),
-    onclick: () => choose(f), onkeydown: (ev) => ev.key === 'Enter' && choose(f),
-  }));
+    tabindex: '0', onclick: () => choose(f), onkeydown: (ev) => ev.key === 'Enter' && choose(f),
+  }, ico('pin'), ` ${f.label}` + (f.d == null ? '' : ` · ${fmtKm(f.d)}`)));
   sug.replaceChildren(...(heading ? [h('li', { class: 'none', text: heading })] : []), ...rows);
   sug.hidden = false;
   return rows.length;
@@ -287,92 +287,66 @@ function renderResults(res, silent) {
     ? 'Leaving now · based on live bus positions'
     : `Leaving ${new Date(res.depart_ts * 1000).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' })} · estimates from typical traffic at that hour` }));
   if (res.walk_only) {
-    kids.push(h('div', { class: 'note', text: `🚶 Walking: ${fmtDur(res.walk_only.duration_s)} (${fmtKm(res.walk_only.distance_m)})`
-      + (res.walk_only.faster_than_bus ? ' — faster than the bus' : '') }));
+    kids.push(h('div', { class: 'note' }, ico('walk'), ` Walking: ${fmtDur(res.walk_only.duration_s)} (${fmtKm(res.walk_only.distance_m)})`
+      + (res.walk_only.faster_than_bus ? ' — faster than the bus' : '')));
   }
   for (const n of res.notes) kids.push(h('div', { class: 'note warn', text: n }));
-  if (res.options.length) kids.push(h('div', { id: 'pl-eta', class: 'eta-sum', 'aria-live': 'polite' }));
   for (const o of res.options) kids.push(optionCard(o, res));
   box.replaceChildren(...kids);
-  updateEta(res.options.find((x) => x.key === PL.selKey) || res.options[0]);
   if (!silent && res.options.length && !PL.selKey) showOption(res.options[0]);
 }
 
+/* One card per journey, direct or with a change. Arrival time and fare are small print inside the card. */
+const legsOf = (o) => o.legs || [o];
+const inr = (n) => '₹' + n;
 function legBusLine(leg, res, arriveIn) {
   const live = leg.live && res.mode === 'now';
   return live
-    ? h('li', { 'data-i': '🚌', class: 'live', text: `Bus ${leg.route_name} arrives at the stop in ${fmtDur(arriveIn + leg.wait_s)}` + (leg.wait_s > 30 ? ` (you'd wait ~${fmtDur(leg.wait_s)})` : ' — go now') })
-    : h('li', { 'data-i': '🚌', class: 'est', text: `Bus ${leg.route_name}: expect ~${fmtDur(leg.wait_s)} wait (estimate)` });
+    ? h('li', { 'data-ic': 'bus', class: 'live', text: `Bus ${leg.route_name} arrives at the stop in ${fmtDur(arriveIn + leg.wait_s)}` + (leg.wait_s > 30 ? ` (you'd wait ~${fmtDur(leg.wait_s)})` : ' — go now') })
+    : h('li', { 'data-ic': 'bus', class: 'est', text: `Bus ${leg.route_name}: no live bus to catch — expect ~${fmtDur(leg.wait_s)} wait (estimate)` });
 }
-function transferCard(o, res) {
-  const [a, b] = o.legs, x = o.transfer;
-  const trackBtn = (leg, label, destLeg) => leg.live && res.mode === 'now' && h('button', { class: 'primary', text: label, onclick: () => startTracking({
-    vid: leg.vehicle_id, dest: leg.alight.stop_id, destName: leg.alight.name, routeName: leg.route_name, headsign: leg.headsign }) });
+function optionCard(o, res) {
+  const legs = legsOf(o), many = legs.length > 1;
+  const wait = o.wait_s + (o.wait2_s || 0);
+  const walk = o.board.walk_s + o.alight.walk_s + (many ? o.transfer.walk_s : 0);
+  const startTs = o.arrive_ts - o.total_s;
+  const early = startTs + walk + wait + o.ride_low_s, late = startTs + walk + wait + o.ride_high_s;
+  const steps = [h('li', { 'data-ic': 'walk', text: `Walk ${fmtDur(o.board.walk_s)} (${fmtKm(o.board.walk_m)}) to ${o.board.name}` })];
+  legs.forEach((leg, i) => {
+    if (i > 0) {
+      const x = o.transfer;
+      steps.push(h('li', { 'data-ic': 'repeat', class: 'chg', text: x.same_stop ? `Change buses at ${x.name}`
+        : `Change buses: walk ${fmtDur(x.walk_s)} (${fmtKm(x.walk_m)}) from ${x.name} to ${x.to_name}` }));
+    }
+    steps.push(legBusLine(leg, res, i === 0 ? leg.board.walk_s : 0));
+    steps.push(h('li', { 'data-ic': 'clock', text: `Ride ${many ? 'bus ' + leg.route_name + ' ' : ''}${fmtDur(leg.ride_s)}${many ? '' : ` (${fmtDur(leg.ride_low_s)}–${fmtDur(leg.ride_high_s)})`}, ${leg.stops} stops → get off at ${leg.alight.name}` }));
+  });
+  steps.push(h('li', { 'data-ic': 'walk', text: `Walk ${fmtDur(o.alight.walk_s)} (${fmtKm(o.alight.walk_m)}) to your destination` }));
+  if (!many && !(o.live && res.mode === 'now') && res.mode === 'now' && o.next_buses.length) {
+    steps.push(h('li', { 'data-ic': 'dot', text: `Buses on this route: ${o.next_buses.map((b) => fmtDur(b.eta_s)).join(', ')} from the stop` }));
+  }
+  const badges = [];
+  legs.forEach((leg, i) => { if (i) badges.push(h('i', { class: 'ic arrow', 'data-ic': 'repeat' })); badges.push(h('span', { class: 'badge', text: leg.route_name })); });
+  const small = [h('div', { class: 'fine' }, `Reach ${PL.to ? PL.to.label : 'destination'} by `, h('b', { text: fmtClock(o.arrive_ts) + (o.estimate ? ' (est.)' : '') }),
+    ` · likely ${fmtClock(early)}–${fmtClock(late)}`)];
+  if (o.fare) small.push(h('div', { class: 'fine', title: 'Approximate, from the published DTC distance slabs. The data feed has no fares and does not say which buses are AC.' },
+    ico('rupee'), ` Fare about ${inr(o.fare.non_ac)} non-AC · ${inr(o.fare.ac)} AC`));
+  const trackBtns = legs.map((leg) => leg.live && res.mode === 'now' && h('button', { class: 'primary', onclick: () => startTracking({
+    vid: leg.vehicle_id, dest: leg.alight.stop_id, destName: leg.alight.name, routeName: leg.route_name, headsign: leg.headsign }) },
+    ico('bell'), many ? ` Track ${leg.route_name}` : ' Track this bus'));
   return h('div', { class: 'card' + (o.key === PL.selKey ? ' sel' : ''), 'data-key': o.key },
     h('div', { class: 'top' },
-      h('div', {}, h('span', { class: 'badge', text: a.route_name }), ' → ', h('span', { class: 'badge', text: b.route_name }), h('small', { class: 'chg', text: ' 1 change' })),
+      h('div', { class: 'ttl' }, ...badges, many ? h('small', { class: 'chg', text: '1 change' }) : ` → ${o.headsign || ''}`),
       h('div', { class: 'total' }, `${fmtDur(o.total_s)}`, h('small', { text: `arrive ${fmtClock(o.arrive_ts)}${o.estimate ? ' (est.)' : ''}` }))),
-    h('ul', { class: 'steps' },
-      h('li', { 'data-i': '🚶', text: `Walk ${fmtDur(a.board.walk_s)} (${fmtKm(a.board.walk_m)}) to ${a.board.name}` }),
-      legBusLine(a, res, a.board.walk_s),
-      h('li', { 'data-i': '⏱', text: `Ride bus ${a.route_name} ${fmtDur(a.ride_s)}, ${a.stops} stops → get off at ${a.alight.name}` }),
-      h('li', { 'data-i': '🔁', class: 'chg', text: x.same_stop ? `Change buses at ${x.name}`
-        : `Change buses: walk ${fmtDur(x.walk_s)} (${fmtKm(x.walk_m)}) from ${x.name} to ${x.to_name}` }),
-      legBusLine(b, res, 0),
-      h('li', { 'data-i': '⏱', text: `Ride bus ${b.route_name} ${fmtDur(b.ride_s)}, ${b.stops} stops → get off at ${b.alight.name}` }),
-      h('li', { 'data-i': '🚶', text: `Walk ${fmtDur(b.alight.walk_s)} (${fmtKm(b.alight.walk_m)}) to your destination` })),
-    h('div', { class: 'btns' },
-      h('button', { text: 'Show on map', onclick: () => showOption(o) }),
-      trackBtn(a, `🔔 Track bus ${a.route_name}`), trackBtn(b, `🔔 Track bus ${b.route_name}`)));
-}
-
-function optionCard(o, res) {
-  if (o.legs) return transferCard(o, res);
-  const live = o.live && res.mode === 'now';
-  const busLine = live
-    ? h('li', { 'data-i': '🚌', class: 'live', text: `Bus ${o.route_name} arrives at the stop in ${fmtDur(o.board.walk_s + o.wait_s)}` + (o.wait_s > 30 ? ` (you'd wait ~${fmtDur(o.wait_s)})` : ' — go now') })
-    : h('li', { 'data-i': '🚌', class: 'est', text: `No live bus to catch — expect ~${fmtDur(o.wait_s)} wait (estimate)` });
-  const card = h('div', { class: 'card' + (o.key === PL.selKey ? ' sel' : ''), 'data-key': o.key },
-    h('div', { class: 'top' },
-      h('div', {}, h('span', { class: 'badge', text: o.route_name }), `→ ${o.headsign || ''}`),
-      h('div', { class: 'total' }, `${fmtDur(o.total_s)}`, h('small', { text: `arrive ${fmtClock(o.arrive_ts)}${o.estimate ? ' (est.)' : ''}` }))),
-    h('ul', { class: 'steps' },
-      h('li', { 'data-i': '🚶', text: `Walk ${fmtDur(o.board.walk_s)} (${fmtKm(o.board.walk_m)}) to ${o.board.name}` }),
-      busLine,
-      h('li', { 'data-i': '⏱', text: `Ride ${fmtDur(o.ride_s)} (${fmtDur(o.ride_low_s)}–${fmtDur(o.ride_high_s)}), ${o.stops} stops → get off at ${o.alight.name}` }),
-      h('li', { 'data-i': '🚶', text: `Walk ${fmtDur(o.alight.walk_s)} (${fmtKm(o.alight.walk_m)}) to your destination` })),
-    h('div', { class: 'btns' },
-      h('button', { text: 'Show on map', onclick: () => showOption(o) }),
-      live && h('button', { class: 'primary', text: '🔔 Track this bus', onclick: () => startTracking({
-        vid: o.vehicle_id, dest: o.alight.stop_id, destName: o.alight.name, routeName: o.route_name, headsign: o.headsign }) })));
-  if (!live && res.mode === 'now' && o.next_buses.length) {
-    card.querySelector('.steps').append(h('li', { 'data-i': '·', text: `Buses on this route: ${o.next_buses.map((b) => fmtDur(b.eta_s)).join(', ')} from the stop` }));
-  }
-  return card;
+    ...small,
+    h('ul', { class: 'steps' }, ...steps),
+    h('div', { class: 'btns' }, h('button', { text: 'Show on map', onclick: () => showOption(o) }), ...trackBtns));
 }
 
 function showOption(o) {
   PL.selKey = o.key;
   for (const c of document.querySelectorAll('#pl-results .card')) c.classList.toggle('sel', c.dataset.key === o.key);
-  updateEta(o);
   drawOption(o, true);
-}
-/* "Reach <destination> by HH:MM" for the selected bus: total time and the likely range. */
-function updateEta(o) {
-  const box = $('pl-eta');
-  if (!box || !o || !PL.to) return;
-  const xfer = o.legs ? o.transfer.walk_s : 0, wait = o.wait_s + (o.wait2_s || 0);
-  const walk = o.board.walk_s + o.alight.walk_s + xfer;
-  const lo = walk + wait + o.ride_low_s, hi = walk + wait + o.ride_high_s;
-  box.replaceChildren(
-    h('div', { class: 'eta-lbl', text: `${o.legs ? 'Buses' : 'Bus'} ${o.route_name} · tentative arrival` }),
-    h('div', { class: 'eta-big', text: `${fmtClock(o.arrive_ts)}${o.estimate ? ' (est.)' : ''}` }),
-    h('div', { class: 'eta-sub', text: `${fmtDur(o.total_s)} to reach ${PL.to.label}` }),
-    h('div', { class: 'eta-sub', text: `Likely between ${fmtClock(o.arrive_ts + lo - o.total_s)} and ${fmtClock(o.arrive_ts + hi - o.total_s)}` }),
-    h('div', { class: 'eta-parts' },
-      h('span', { text: `🚶 ${fmtDur(o.board.walk_s)}` }), h('span', { text: `⏳ wait ${fmtDur(wait)}` }),
-      h('span', { text: `🚌 ride ${fmtDur(o.ride_s)}` }), o.legs && h('span', { text: `🔁 1 change` }),
-      h('span', { text: `🚶 ${fmtDur(o.alight.walk_s + xfer)}` })));
 }
 function drawOption(o, fit) {
   if (!o) return;
@@ -428,8 +402,49 @@ async function showRoute(key) {
   setSrc('plan-stops', FC(stops));
   fitTo(all);
 }
-$('fd-go').onclick = () => showRoute($('fd-route').value.trim());
-$('fd-route').addEventListener('keydown', (e) => e.key === 'Enter' && showRoute($('fd-route').value.trim()));
+/* "411" finds 411UP, 411DOWN, 411A … : the server matches partial numbers, we list what it found. */
+const fdSug = $('fd-sug'), fdInput = $('fd-route');
+let fdTimer = null, fdSeq = 0;
+async function searchRoutes(q) {
+  const my = ++fdSeq;
+  try {
+    const r = await fetch('/api/routes/search?q=' + encodeURIComponent(q) + '&limit=30');
+    if (!r.ok) return null;
+    const d = await r.json();
+    return my === fdSeq ? d.routes : null;
+  } catch (_) { return null; }
+}
+const routeRow = (r) => h('div', { class: 'busrow', tabindex: '0', onclick: () => pickRoute(r),
+  onkeydown: (ev) => ev.key === 'Enter' && pickRoute(r) },
+  h('div', { class: 'grow' }, h('span', { class: 'badge', text: r.short_name || r.route_id }),
+    h('small', { text: ` ${r.long_name && r.long_name !== r.short_name ? r.long_name + ' · ' : ''}${r.buses ? r.buses + ' live' : 'no live bus now'}` })));
+function pickRoute(r) { fdSug.hidden = true; fdInput.value = r.short_name || r.route_id; showRoute(r.route_id); }
+function listRoutes(routes, q) {
+  const box = $('fd-results');
+  if (!routes.length) { box.replaceChildren(h('div', { class: 'note warn', text: `No bus matches “${q}”. Try just the number, like 411.` })); return; }
+  box.replaceChildren(h('div', { class: 'note', text: routes.length === 1 ? 'Found:' : `${routes.length} buses match “${q}” — pick one:` }), ...routes.map(routeRow));
+}
+async function findBus() {
+  const q = fdInput.value.trim(); fdSug.hidden = true;
+  if (!q) return;
+  const routes = await searchRoutes(q);
+  if (routes == null) { $('fd-results').replaceChildren(h('div', { class: 'note warn', text: 'Route data is still loading — try again in a moment.' })); return; }
+  routes.length === 1 ? pickRoute(routes[0]) : listRoutes(routes, q);
+}
+fdInput.addEventListener('input', () => {
+  clearTimeout(fdTimer);
+  const q = fdInput.value.trim();
+  if (!q) { fdSug.hidden = true; return; }
+  fdTimer = setTimeout(async () => {
+    const routes = await searchRoutes(q);
+    if (!routes) return;
+    fdSug.replaceChildren(...routes.slice(0, 8).map((r) => h('li', { tabindex: '0', onclick: () => pickRoute(r),
+      onkeydown: (ev) => ev.key === 'Enter' && pickRoute(r), text: `${r.short_name || r.route_id}${r.buses ? ' · ' + r.buses + ' live' : ''}` })));
+    fdSug.hidden = !routes.length;
+  }, 160);
+});
+fdInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') findBus(); else if (e.key === 'Escape') fdSug.hidden = true; });
+$('fd-go').onclick = findBus;
 
 // "Which bus am I on?": nearest live bus to the rider's GPS position
 $('fd-here').onclick = async () => {
@@ -573,9 +588,9 @@ function renderTrack(d) {
   } else if (d.status === 'ended') {
     main.className = 'ok'; main.replaceChildren(h('span', { text: 'This trip has reached its last stop' }));
   } else if (dest && dest.status === 'arrived') {
-    main.className = 'ok'; main.replaceChildren(h('span', { text: `🔔 Get off now — ${dest.name}` }));
+    main.className = 'ok'; main.replaceChildren(h('span', {}, ico('bell'), ` Get off now — ${dest.name}`));
   } else if (dest && dest.status === 'passed') {
-    main.className = 'alert'; main.replaceChildren(h('span', { text: `⚠️ ${dest.name} has been passed` }), h('small', { text: 'Get off at the next stop and take a bus back.' }));
+    main.className = 'alert'; main.replaceChildren(h('span', {}, ico('alert'), ` ${dest.name} has been passed`), h('small', { text: 'Get off at the next stop and take a bus back.' }));
   } else if (dest && dest.status === 'not_on_route') {
     main.className = 'alert'; main.replaceChildren(h('span', { text: "This bus doesn't call at that stop" }));
   } else if (dest) {

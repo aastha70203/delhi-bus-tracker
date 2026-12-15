@@ -47,6 +47,9 @@ CREATE TABLE trips(trip_id TEXT PRIMARY KEY, pattern_id INTEGER) WITHOUT ROWID;
 """
 
 
+SCHEMA_VERSION = "2"  # bump when SCHEMA / how it is filled changes: older prebuilt databases are then refused
+
+
 def _rows(zf: zipfile.ZipFile, name: str):
     try:
         info = zf.getinfo(name)
@@ -208,12 +211,75 @@ def _load(zip_path, db_path: Path, tmp: Path, work_path: Path) -> dict[str, int]
         "trips": n_trips,
     }
     con.execute("INSERT INTO meta VALUES ('counts', ?)", (repr(counts),))
+    con.execute("INSERT INTO meta VALUES ('schema', ?)", (SCHEMA_VERSION,))
     con.commit()
     con.close()
     work.close()
     os.replace(tmp, db_path)
     log.info("loaded GTFS: %s", counts)
     return counts
+
+
+# ------------------------------------------------------------------ prebuilt databases
+# Parsing the feed zip is slow on a small host (minutes on a shared free-tier CPU). The same
+# SQLite file can be built once (`bustracker build-static`), kept privately and simply downloaded.
+SQLITE_MAGIC = b"SQLite format 3\x00"
+
+
+def sniff_static_file(path: str | Path) -> str:
+    """'sqlite-gz', 'sqlite', 'zip' or 'unknown' — what a downloaded static-data file is."""
+    with open(path, "rb") as f:
+        head = f.read(16)
+    if head[:2] == b"\x1f\x8b":
+        return "sqlite-gz"
+    if head == SQLITE_MAGIC:
+        return "sqlite"
+    if head[:2] == b"PK":
+        return "zip"
+    return "unknown"
+
+
+def install_prebuilt_db(src: str | Path, db_path: str | Path) -> dict:
+    """Install a prebuilt (optionally gzipped) runtime database, after checking it matches this code."""
+    import gzip
+    import shutil
+
+    src, db_path = Path(src), Path(db_path)
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = db_path.with_suffix(".tmp")
+    tmp.unlink(missing_ok=True)
+    try:
+        if sniff_static_file(src) == "sqlite-gz":
+            with gzip.open(src, "rb") as fi, open(tmp, "wb") as fo:
+                shutil.copyfileobj(fi, fo, 1 << 20)
+        else:
+            shutil.copyfile(src, tmp)
+        con = sqlite3.connect(f"file:{tmp}?mode=ro", uri=True)
+        try:
+            meta = dict(con.execute("SELECT key, value FROM meta"))
+        except sqlite3.DatabaseError as exc:
+            raise RuntimeError(f"prebuilt static database is unreadable: {exc}") from exc
+        finally:
+            con.close()
+        if meta.get("schema") != SCHEMA_VERSION:
+            raise RuntimeError(
+                f"prebuilt static database has schema {meta.get('schema')!r}, this version needs {SCHEMA_VERSION!r}: "
+                "rebuild it with `bustracker build-static` (or point GTFS_STATIC_URL at the GTFS zip)"
+            )
+        os.replace(tmp, db_path)
+        return eval(meta.get("counts", "{}"), {"__builtins__": {}})  # noqa: S307 – our own literal
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def export_prebuilt_db(db_path: str | Path, out_gz: str | Path) -> int:
+    """Compact + gzip a runtime database for hosting. Returns the output size in bytes."""
+    import gzip
+    import shutil
+
+    with open(db_path, "rb") as fi, gzip.open(out_gz, "wb", compresslevel=9) as fo:
+        shutil.copyfileobj(fi, fo, 1 << 20)
+    return Path(out_gz).stat().st_size
 
 
 # ------------------------------------------------------------------ runtime access
@@ -238,6 +304,11 @@ class Pattern:
     stops: list[PStop]
 
 
+def _norm_route(s: str | None) -> str:
+    """Lower-case, no spaces, no leading zeros: how routes are compared when searching."""
+    return (s or "").lower().replace(" ", "").lstrip("0")
+
+
 class StaticData:
     """Read-only view of the static feed with an LRU of decoded patterns."""
 
@@ -246,6 +317,7 @@ class StaticData:
         self._cache_size = cache_size
         self._patterns: OrderedDict[int, Pattern] = OrderedDict()
         self._trip_cache: dict[str, int | None] = {}
+        self._route_index: list | None = None
         self.con = self._open()
 
     def _open(self) -> sqlite3.Connection:
@@ -257,6 +329,7 @@ class StaticData:
         self.con.close()
         self._patterns.clear()
         self._trip_cache.clear()
+        self._route_index = None
         self.con = self._open()
 
     @classmethod
@@ -369,6 +442,40 @@ class StaticData:
             "SELECT * FROM routes WHERE route_id = ? OR lower(short_name) = lower(?) LIMIT 1", (key, key)
         ).fetchone()
         return dict(r) if r else None
+
+    def search_routes(self, q: str, limit: int = 20) -> list[dict]:
+        """Routes whose number matches what a rider typed: "411" finds 411, 411UP, 411DOWN, 411A,
+        "0114" finds 0114(NS)UP; matches that merely *contain* the text come last. Leading zeros and
+        spaces are ignored. A longer number never matches a shorter query ("41" does not find "411")."""
+        key = _norm_route(q)
+        if not key:
+            return []
+        if self._route_index is None:
+            self._route_index = [(_norm_route(r["short_name"] or r["route_id"]), r) for r in self.routes()]
+        exact, number, prefix, contains = [], [], [], []
+        for name, r in self._route_index:
+            if name == key:
+                exact.append(r)
+            elif name.startswith(key):
+                (number if not name[len(key)].isdigit() else prefix).append(r)
+            elif key in name:
+                contains.append(r)
+        for lst in (number, prefix, contains):
+            lst.sort(key=lambda r: (len(r["short_name"] or ""), r["short_name"] or ""))
+        return (exact + number + prefix + contains)[:limit]
+
+    def routes_for_number(self, q: str) -> list[dict]:
+        """Every route that is "bus <q>": the exact name and its UP/DOWN/variant siblings."""
+        key = _norm_route(q)
+        exact = [r for r in self.search_routes(q, 500) if _norm_route(r["short_name"] or r["route_id"]) == key]
+        if exact:
+            return exact
+        out = []
+        for r in self.search_routes(q, 500):
+            name = _norm_route(r["short_name"])
+            if name.startswith(key) and not name[len(key)].isdigit():
+                out.append(r)
+        return out
 
     def patterns_for_route(self, route_id: str) -> list[int]:
         rows = self.con.execute("SELECT pattern_id FROM patterns WHERE route_id=? ORDER BY pattern_id", (route_id,))

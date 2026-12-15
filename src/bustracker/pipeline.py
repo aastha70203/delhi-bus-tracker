@@ -414,6 +414,17 @@ class Pipeline:
             out["dest"] = d
         return out
 
+    def buses_by_route(self) -> dict[str, int]:
+        """route_id -> number of buses currently matched to it."""
+        out: dict[str, int] = {}
+        if not self.static:
+            return out
+        for pid, vids in self.by_pattern.items():
+            pat = self.static.pattern(pid)
+            if pat is not None:
+                out[pat.route_id] = out.get(pat.route_id, 0) + len(vids)
+        return out
+
     def route_detail(self, route_id: str, now: float | None = None) -> dict | None:
         """A bus number's directions: shape, stops and the live buses on each."""
         if not self.static:

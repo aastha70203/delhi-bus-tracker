@@ -105,16 +105,16 @@ function upsert(row, snapshot) {
 }
 
 /* ---------------------------------------------------------------- map layers */
-function arrowImage() {
-  const s = 40, c = document.createElement('canvas'); c.width = c.height = s;
+function arrowImage() {  // drawn at 2x and registered with pixelRatio 2, so it stays crisp on retina screens
+  const s = 80, c = document.createElement('canvas'); c.width = c.height = s;
   const g = c.getContext('2d');
-  g.fillStyle = '#fff'; g.beginPath(); g.moveTo(s / 2, 8); g.lineTo(s - 12, s - 10); g.lineTo(s / 2, s - 16);
-  g.lineTo(12, s - 10); g.closePath(); g.fill();
+  g.fillStyle = '#fff'; g.beginPath(); g.moveTo(s / 2, 16); g.lineTo(s - 24, s - 20); g.lineTo(s / 2, s - 32);
+  g.lineTo(24, s - 20); g.closePath(); g.fill();
   return g.getImageData(0, 0, s, s);
 }
 
 map.on('load', () => {
-  map.addImage('arrow', arrowImage());
+  map.addImage('arrow', arrowImage(), { pixelRatio: 2 });
   const empty = { type: 'FeatureCollection', features: [] };
   for (const id of ['buses', 'route-line', 'route-stops', 'stops']) map.addSource(id, { type: 'geojson', data: empty });
 
@@ -169,7 +169,7 @@ map.on('load', () => {
     const { route, kph } = f.properties;
     const name = routeNames.get(route) || route || 'Bus';
     const node = document.createElement('span');
-    const b = document.createElement('b'); b.textContent = '🚌 ' + name;
+    const b = document.createElement('b'); b.textContent = name;
     node.append(b, document.createTextNode(kph >= 0 ? ` · ${Math.round(kph)} km/h` : ' · speed n/a'));
     busTip.setLngLat(f.geometry.coordinates).setDOMContent(node).addTo(map);
   });
@@ -272,20 +272,8 @@ async function loadRoutes(attempt = 0) {
   let routes = [];
   try { const r = await fetch('/api/routes'); if (r.ok) routes = (await r.json()).routes; } catch (_) { /* retry */ }
   if (!routes.length) { if (attempt < 40) setTimeout(() => loadRoutes(attempt + 1), 5000); return; }
-  const dl = $('routes'); dl.replaceChildren();
-  for (const rt of routes) {
-    const o = document.createElement('option'); o.value = rt.short_name || rt.route_id; o.label = rt.long_name;
-    o.dataset.id = rt.route_id; dl.appendChild(o);
-    routeNames.set(rt.route_id, rt.short_name || rt.route_id);
-  }
+  for (const rt of routes) routeNames.set(rt.route_id, rt.short_name || rt.route_id);
 }
-$('route').addEventListener('change', (e) => {
-  const v = e.target.value.trim();
-  const opt = [...$('routes').options].find((o) => o.value === v);
-  routeFilter = opt ? opt.dataset.id : null;
-  if (!routeFilter) e.target.value = '';
-  sendSub();
-});
 
 /* ---------------------------------------------------------------- panels */
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
@@ -339,7 +327,7 @@ async function selectBus(id) {
     const h = el('h2'); h.appendChild(el('span', 'badge', d.route_name || d.route_id || '?'));
     h.appendChild(document.createTextNode(d.headsign ? '→ ' + d.headsign : 'Bus ' + id)); body.appendChild(h);
     body.appendChild(el('div', 'meta', `Vehicle ${id}` + (d.tracked ? ` · ${Math.round(d.progress * 100)}% of trip` : '')));
-    const ride = el('button', 'primary wide', "🚌 I'm on this bus — track it");
+    const ride = el('button', 'primary wide', "I'm on this bus — track it");
     ride.onclick = () => startTracking({ vid: id, routeName: d.route_name, headsign: d.headsign });
     body.appendChild(ride);
     if (!d.tracked) { body.appendChild(el('div', 'empty', 'No trip match – arrival predictions unavailable.')); $('panel-body').replaceChildren(body); return; }
@@ -394,9 +382,6 @@ function setBanner(text, kind) {
 async function pollStats() {
   try {
     const s = await (await fetch('/api/stats')).json();
-    setNumber($('n-total'), s.vehicles);
-    const a = s.eta_accuracy;
-    $('eta-acc').firstElementChild.textContent = a && a.samples >= 20 ? `±${Math.round(a.mae_s)}s` : '–';
     mode = s.mode;
     // Say plainly what the data is, and what is missing, instead of showing a quietly empty map.
     if (s.mode === 'sim') setBanner('Simulated fleet — no OTD API key configured. Positions are synthetic.', 'sim');
@@ -414,6 +399,6 @@ pollStats(); setInterval(pollStats, 10000);
 /* ---------------------------------------------------------------- keyboard shortcuts */
 document.addEventListener('keydown', (e) => {
   const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement && document.activeElement.tagName);
-  if (e.key === '/' && !typing && !e.ctrlKey && !e.metaKey) { e.preventDefault(); $('route').focus(); $('route').select(); }
+  if (e.key === '/' && !typing && !e.ctrlKey && !e.metaKey) { e.preventDefault(); openPlanner(); switchTab('find'); $('fd-route').focus(); }
   else if (e.key === 'Escape' && !typing && !$('panel').hidden) closePanel();
 });

@@ -1,4 +1,4 @@
-"""Command line entry point: `bustracker serve | load-gtfs | sim-gtfs | backtest`."""
+"""Command line entry point: `bustracker serve | load-gtfs | build-static | sim-gtfs | backtest`."""
 
 from __future__ import annotations
 
@@ -17,6 +17,10 @@ def main(argv: list[str] | None = None) -> None:
     lg = sub.add_parser("load-gtfs", help="load a static GTFS zip into the runtime database")
     lg.add_argument("zip")
     lg.add_argument("--db", default="./data/static.sqlite")
+
+    bs = sub.add_parser("build-static", help="build a gzipped, ready-to-use static database from a GTFS zip")
+    bs.add_argument("zip")
+    bs.add_argument("out", help="output file, e.g. static.sqlite.gz")
 
     sg = sub.add_parser("sim-gtfs", help="write the simulator's GTFS feed to a zip")
     sg.add_argument("out")
@@ -44,6 +48,16 @@ def main(argv: list[str] | None = None) -> None:
         from .gtfs_static import load_gtfs_zip
 
         print(load_gtfs_zip(a.zip, a.db))
+    elif a.cmd == "build-static":
+        import tempfile
+        from pathlib import Path
+
+        from .gtfs_static import export_prebuilt_db, load_gtfs_zip
+
+        with tempfile.TemporaryDirectory() as d:
+            print(load_gtfs_zip(a.zip, Path(d) / "static.sqlite"))
+            size = export_prebuilt_db(Path(d) / "static.sqlite", a.out)
+        print(f"wrote {a.out} ({size / 1e6:.1f} MB). Host it privately and point GTFS_STATIC_URL at it.")
     elif a.cmd == "sim-gtfs":
         from .simulator import build_network, write_gtfs_zip
 

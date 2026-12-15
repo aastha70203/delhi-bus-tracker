@@ -48,6 +48,21 @@ class Spot:
     walk_m: float
 
 
+def fare_inr(ride_m: float) -> tuple[int, int]:
+    """Indicative (non-AC, AC) fare in rupees for a ride of `ride_m` metres, from the published DTC
+    distance slabs (non-AC 5/10/15 at 4/10 km; AC 10/15/20/25 at 4/8/12 km). The feed carries no
+    fares and does not say which buses are AC, so both are shown and flagged as approximate."""
+    km = ride_m / 1000.0
+    non_ac = 5 if km <= 4 else 10 if km <= 10 else 15
+    ac = 10 if km <= 4 else 15 if km <= 8 else 20 if km <= 12 else 25
+    return non_ac, ac
+
+
+def _fare_json(*ride_m: float) -> dict:
+    fares = [fare_inr(m) for m in ride_m]
+    return {"non_ac": sum(f[0] for f in fares), "ac": sum(f[1] for f in fares), "approx": True}
+
+
 def _walk_s(straight_m: float) -> float:
     return straight_m * DETOUR_FACTOR / WALK_SPEED_MPS
 
@@ -117,6 +132,7 @@ def _leg_json(static, pattern, pid: int, t: dict, board: dict, alight: dict, o_d
         "ride_low_s": round(t["ride"].low),
         "ride_high_s": round(t["ride"].high),
         "stops": sum(1 for s in pattern.stops if o_dist < s.dist <= d_dist),
+        "ride_m": round(d_dist - o_dist),
         "board_ts": int(t["board_ts"]),
         "shape": [[round(lo, 5), round(la, 5)] for la, lo in pattern.line.slice(o_dist, d_dist)],
     }
@@ -197,6 +213,7 @@ def _transfer_options(pipe: Pipeline, static, o_spots, d_spots, stops_by_id: dic
                 "route_name": f"{leg1['route_name']} + {leg2['route_name']}",
                 "route_id": f"{leg1['route_id']}+{leg2['route_id']}",
                 "headsign": leg2["headsign"],
+                "fare": _fare_json(leg1["ride_m"], leg2["ride_m"]),
                 "live": leg1["live"],
                 "estimate": leg1["estimate"] or leg2["estimate"],
                 "vehicle_id": leg1["vehicle_id"],
@@ -250,13 +267,13 @@ def plan(
         out["notes"].append("Static GTFS data is not loaded, so bus options are unavailable.")
         return out
 
-    route_id = None
+    route_ids: set[str] | None = None
     if route:
-        r = static.find_route(route)
-        if r is None:
+        rs = static.routes_for_number(route)
+        if not rs:
             out["notes"].append(f"No bus numbered {route!r}.")
             return out
-        route_id = r["route_id"]
+        route_ids = {r["route_id"] for r in rs}
 
     near_o = static.stops_near(*origin, WALK_RADIUS_M, MAX_STOPS_EACH_END)
     near_d = static.stops_near(*dest, WALK_RADIUS_M, MAX_STOPS_EACH_END)
@@ -277,7 +294,7 @@ def plan(
     options = []
     for pid in o_spots.keys() & d_spots.keys():
         pattern = static.pattern(pid)
-        if pattern is None or (route_id and pattern.route_id != route_id):
+        if pattern is None or (route_ids and pattern.route_id not in route_ids):
             continue
         # best (boarding, alighting) pair for this pattern: boarding must come first
         best = None
@@ -311,6 +328,8 @@ def plan(
                 "estimate": estimate,
                 "vehicle_id": vehicle_id,
                 "next_buses": [{"vehicle_id": v, "eta_s": round(e)} for e, v in next_buses[:3]],
+                "fare": _fare_json(d.dist - o.dist),
+                "ride_m": round(d.dist - o.dist),
                 "board": _stop_json(stops_by_id[o.stop_id], o.walk_m),
                 "alight": _stop_json(stops_by_id[d.stop_id], d.walk_m),
                 "wait_s": round(wait_s),
@@ -334,13 +353,13 @@ def plan(
         out["options"].append(opt)
         if len(out["options"]) >= MAX_OPTIONS:
             break
-    if not out["options"] and not route_id and o_spots and d_spots:
+    if not out["options"] and not route_ids and o_spots and d_spots:
         out["options"] = _transfer_options(pipe, static, o_spots, d_spots, stops_by_id, depart, now, live_mode)
         if out["options"]:
             out["notes"].append("No direct bus between these stops — showing options with one change.")
     if not out["options"] and not out["notes"]:
         out["notes"].append("No direct bus or one-change journey found between these places."
-                            if not route_id else "That bus doesn't run between these places.")
+                            if not route_ids else "That bus doesn't run between these places.")
     if out["walk_only"] and out["options"]:
         out["walk_only"]["faster_than_bus"] = out["walk_only"]["duration_s"] <= out["options"][0]["total_s"]
     return out
