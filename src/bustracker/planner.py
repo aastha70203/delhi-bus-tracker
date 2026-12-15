@@ -133,6 +133,7 @@ def _leg_json(static, pattern, pid: int, t: dict, board: dict, alight: dict, o_d
         "ride_high_s": round(t["ride"].high),
         "stops": sum(1 for s in pattern.stops if o_dist < s.dist <= d_dist),
         "ride_m": round(d_dist - o_dist),
+        "fare": _fare_json(d_dist - o_dist),
         "board_ts": int(t["board_ts"]),
         "shape": [[round(lo, 5), round(la, 5)] for la, lo in pattern.line.slice(o_dist, d_dist)],
     }

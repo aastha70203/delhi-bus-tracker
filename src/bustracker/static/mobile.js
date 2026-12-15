@@ -12,11 +12,14 @@
     const trk = $('tracker');
     body.classList.toggle('tracking', !trk.hidden);
     root.style.setProperty('--tracker-h', trk.hidden ? '0px' : trk.offsetHeight + 8 + 'px');
+    const pl = $('planner'), pn = $('panel');
+    const sheetH = Math.max(pl.hidden ? 0 : pl.offsetHeight, pn.hidden ? 0 : pn.offsetHeight);
+    root.style.setProperty('--sheet-px', sheetH ? sheetH + 8 + 'px' : '0px');
     root.style.setProperty('--topbar-h', $('topbar').offsetHeight + 'px');
   }
   const mo = new MutationObserver(sync);
   for (const id of [...SHEETS, 'tracker']) mo.observe($(id), { attributes: true, attributeFilter: ['hidden'] });
-  if (window.ResizeObserver) { const ro = new ResizeObserver(sync); ro.observe($('topbar')); ro.observe($('tracker')); }
+  if (window.ResizeObserver) { const ro = new ResizeObserver(sync); ro.observe($('topbar')); ro.observe($('tracker')); ro.observe($('planner')); ro.observe($('panel')); }
   addEventListener('resize', sync); addEventListener('orientationchange', sync);
   sync();
 

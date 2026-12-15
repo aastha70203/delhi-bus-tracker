@@ -75,6 +75,7 @@ function openPlanner(tab) {
 }
 function closePlanner() {
   $('planner').hidden = true;
+  $('fare').hidden = true;
   document.body.classList.remove('planner-open');
   $('btn-plan').setAttribute('aria-expanded', 'false');
 }
@@ -86,6 +87,7 @@ function switchTab(name) {
   $('pane-plan').hidden = name !== 'plan';
   $('pane-find').hidden = name !== 'find';
   clearPlanLayers();
+  updateFare();
   if (name === 'plan' && PL.results && PL.selKey) drawOption(PL.results.options.find((o) => o.key === PL.selKey), false);
 }
 for (const b of document.querySelectorAll('.tabs button')) b.onclick = () => switchTab(b.dataset.tab);
@@ -294,6 +296,7 @@ function renderResults(res, silent) {
   for (const o of res.options) kids.push(optionCard(o, res));
   box.replaceChildren(...kids);
   if (!silent && res.options.length && !PL.selKey) showOption(res.options[0]);
+  updateFare();
 }
 
 /* One card per journey, direct or with a change. Arrival time and fare are small print inside the card. */
@@ -343,10 +346,25 @@ function optionCard(o, res) {
     h('div', { class: 'btns' }, h('button', { text: 'Show on map', onclick: () => showOption(o) }), ...trackBtns));
 }
 
+/* Total fare of the selected trip, big, bottom right. Both bus types are shown: the feed doesn't say which is AC. */
+function updateFare() {
+  const box = $('fare');
+  const o = PL.results && PL.results.options.find((x) => x.key === PL.selKey);
+  const show = o && o.fare && !$('planner').hidden && !$('pane-plan').hidden;
+  box.hidden = !show;
+  if (!show) return;
+  const f = o.fare, legs = legsOf(o);
+  $('fare-big').textContent = f.non_ac === f.ac ? inr(f.ac) : `${inr(f.non_ac)} – ${inr(f.ac)}`;
+  $('fare-sub').textContent = (legs.length > 1
+    ? `${legs.length} buses: ` + legs.map((l) => `${l.route_name} ${l.fare.non_ac === l.fare.ac ? inr(l.fare.ac) : inr(l.fare.non_ac) + '–' + inr(l.fare.ac)}`).join(' + ')
+    : `Bus ${o.route_name}`) + ' · non-AC – AC, approx.';
+}
+
 function showOption(o) {
   PL.selKey = o.key;
   for (const c of document.querySelectorAll('#pl-results .card')) c.classList.toggle('sel', c.dataset.key === o.key);
   drawOption(o, true);
+  updateFare();
 }
 function drawOption(o, fit) {
   if (!o) return;
