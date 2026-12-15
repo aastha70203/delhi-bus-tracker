@@ -23,10 +23,10 @@ const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR
 
   await p.click('#btn-plan'); ok(await p.isVisible('#planner'), 'planner opens');
   // From: type stop name, Enter, choose suggestion
-  await p.fill('#pl-from', A.name); await p.press('#pl-from', 'Enter');
+  await p.fill('#pl-from', A.name);
   await p.waitForSelector('#pl-from-sug li[tabindex]'); await p.click('#pl-from-sug li[tabindex]');
   ok((await p.inputValue('#pl-from')).includes(A.name.split(' #')[0]), 'from set via search: ' + await p.inputValue('#pl-from'));
-  await p.fill('#pl-to', B.name); await p.press('#pl-to', 'Enter');
+  await p.fill('#pl-to', B.name);
   await p.waitForSelector('#pl-to-sug li[tabindex]'); await p.click('#pl-to-sug li[tabindex]');
   await p.click('#pl-go'); await p.waitForSelector('#pl-results .card', { timeout: 10000 });
   const cards = await p.locator('#pl-results .card').count(); ok(cards >= 1, `leave-now results: ${cards} option(s)`);
@@ -69,10 +69,19 @@ const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR
   await p.click('#tr-stop'); await p.click('#fd-here'); await p.waitForTimeout(2000);
   console.log('  here:', (await p.innerText('#fd-results')).replace(/\n+/g,' | ').slice(0,160));
   // my location -> from
-  await p.click('#tab-plan'); await p.click('#pl-from-gps'); await p.waitForTimeout(800);
-  ok((await p.inputValue('#pl-from')) === 'My location', 'geolocation fills From');
+  await p.click('#tab-plan'); await p.fill('#pl-from', ''); await p.click('#pl-from-gps');
+  await p.waitForSelector('#pl-from-sug li[tabindex]', { timeout: 5000 });
+  ok((await p.innerText('#pl-from-sug')).includes('nearest to you'), 'my location lists the nearest bus stops');
+  await p.click('#pl-from-sug li[tabindex]');
+  const gpsPick = await p.inputValue('#pl-from'); ok(gpsPick && gpsPick !== 'My location', 'from is a real stop: ' + gpsPick);
+  // focusing an empty field offers stops near the map centre; free text that is not a stop is rejected
+  await p.fill('#pl-to', ''); await p.click('#pl-to');
+  await p.waitForSelector('#pl-to-sug li[tabindex]'); ok((await p.innerText('#pl-to-sug')).includes('near the map centre'), 'empty field lists nearby stops');
+  await p.fill('#pl-to', 'Zzyzx Nowhere Place'); await p.waitForSelector('#pl-to-sug li.none');
+  ok((await p.innerText('#pl-to-sug')).includes('No bus stop matches') && (await p.locator('#pl-to-sug li[tabindex]').count()) === 0, 'non-stop text offers nothing to pick');
+  await p.click('#pl-go'); await p.waitForSelector('.toast'); ok((await p.locator('.toast').allInnerTexts()).join().includes('Pick a boarding stop'), 'cannot plan without picking stops');
   // bad input handling in UI: XSS-ish place name
-  await p.fill('#pl-to', '<img src=x onerror=window.__x=1>'); await p.press('#pl-to', 'Enter'); await p.waitForTimeout(800);
+  await p.fill('#pl-to', '<img src=x onerror=window.__x=1>'); await p.waitForTimeout(800);
   ok(!(await p.evaluate(() => window.__x)), 'markup in search text is inert');
   console.log(errs.length ? errs.join('\n') : 'no JS errors');
   if (errs.length || process.exitCode) process.exitCode = 1;

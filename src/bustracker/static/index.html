@@ -42,14 +42,14 @@
 
     <section id="pane-plan">
       <div class="field"><label for="pl-from">From</label>
-        <div class="row"><input id="pl-from" placeholder="Place or stop — press Enter" autocomplete="off">
-          <button id="pl-from-gps" title="Use my location" aria-label="Use my location">📍</button>
-          <button id="pl-from-map" title="Pick on map" aria-label="Pick start on map">🗺</button></div>
+        <div class="row"><input id="pl-from" placeholder="Search a bus stop…" autocomplete="off">
+          <button id="pl-from-gps" title="Stops nearest to me" aria-label="Stops nearest to my location">📍</button>
+          <button id="pl-from-map" title="Pick a stop on the map" aria-label="Pick boarding stop on map">🗺</button></div>
         <ul class="suggest" id="pl-from-sug" hidden></ul></div>
       <button id="pl-swap" class="swap" title="Swap" aria-label="Swap start and destination">⇅</button>
       <div class="field"><label for="pl-to">To</label>
-        <div class="row"><input id="pl-to" placeholder="Place or stop — press Enter" autocomplete="off">
-          <button id="pl-to-map" title="Pick on map" aria-label="Pick destination on map">🗺</button></div>
+        <div class="row"><input id="pl-to" placeholder="Search a bus stop…" autocomplete="off">
+          <button id="pl-to-map" title="Pick a stop on the map" aria-label="Pick destination stop on map">🗺</button></div>
         <ul class="suggest" id="pl-to-sug" hidden></ul></div>
       <div class="field"><label>When</label>
         <div class="row when">
@@ -60,7 +60,7 @@
         <input id="pl-route" list="routes" placeholder="e.g. 101" autocomplete="off"></div>
       <button id="pl-go" class="primary wide">Find buses</button>
       <div id="pl-results" aria-live="polite"></div>
-      <p class="fine">Direct buses only, no transfers. Walking times are estimates. Places by OpenStreetMap Nominatim.</p>
+      <p class="fine">Direct buses only, no transfers. Walking times are estimates. Start and destination are bus stops.</p>
     </section>
 
     <section id="pane-find" hidden>

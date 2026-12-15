@@ -216,8 +216,8 @@ UI in `src/bustracker/static/`.
 
 ## Known limitations / roadmap
 * **Planner is direct-routes only** (no transfers) and walking is straight-line × a detour factor, not a pedestrian router.
-  Place search uses OpenStreetMap's public Nominatim from the browser (usage policy: light use, Enter-to-search); use your
-  own geocoder for production traffic.
+  From/To accept **bus stops only** (search by name, stops near the map centre, stops nearest to you, or a map click that
+  snaps to the nearest stop), so every trip starts and ends at a real stop. Arbitrary addresses are not supported.
 * **Background alerts:** real push notifications when the page is closed need a service worker + push server.
 * Future-time "wait" is an estimate from headway, since there are no live buses for the future; with a real feed, blend in
   the static `stop_times.txt` schedule.

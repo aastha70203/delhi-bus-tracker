@@ -103,35 +103,42 @@ for (const r of document.querySelectorAll('input[name=when]')) {
   };
 }
 
-/* ---- places: type + Enter, 📍 my location, 🗺 pick on map, or drag the marker */
-const NOMINATIM = 'https://nominatim.openstreetmap.org/search';
-async function searchPlaces(q) {
-  const m = q.match(/^\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*$/);
-  if (m) return [{ label: `${m[1]}, ${m[2]}`, lat: +m[1], lon: +m[2], icon: '📍' }];
-  const enc = encodeURIComponent(q);
-  const [stops, places] = await Promise.allSettled([
-    fetch(`/api/stops/search?q=${enc}`).then((r) => (r.ok ? r.json() : { stops: [] })),
-    fetch(`${NOMINATIM}?format=jsonv2&limit=5&countrycodes=in&viewbox=76.6,29.2,77.9,28.0&bounded=1&q=${enc}`)
-      .then((r) => r.json()),
-  ]);
-  const out = [];
-  if (stops.status === 'fulfilled') for (const s of stops.value.stops) out.push({ label: s.name, lat: s.lat, lon: s.lon, icon: '🚏' });
-  if (places.status === 'fulfilled' && Array.isArray(places.value)) {
-    for (const p of places.value) out.push({ label: p.display_name.split(',').slice(0, 3).join(','), lat: +p.lat, lon: +p.lon, icon: '📍' });
-  }
-  return out;
+/* ---- places: bus stops only. Type to search, focus an empty field for stops near the map centre,
+   📍 lists the stops nearest to you, 🗺 snaps a map click to the nearest stop. */
+let ALLSTOPS = null; // [[id, name, lat, lon], ...] from /api/stops/all (compact, cached)
+async function loadAllStops() {
+  if (ALLSTOPS) return ALLSTOPS;
+  try {
+    const r = await fetch('/api/stops/all');
+    if (r.ok) { const { stops } = await r.json(); if (stops.length) ALLSTOPS = stops; }
+  } catch (_) { /* offline or still loading */ }
+  return ALLSTOPS;
 }
+const distM = (aLat, aLon, bLat, bLon) => {
+  const dy = (bLat - aLat) * 111320, dx = (bLon - aLon) * 111320 * Math.cos(aLat * Math.PI / 180);
+  return Math.hypot(dx, dy);
+};
+const toPlace = (s, from) => ({ id: s[0], label: s[1], lat: s[2], lon: s[3], d: from ? distM(from.lat, from.lon, s[2], s[3]) : null });
+function nearestStops(all, at, n = 8, maxM = 1500) {
+  return all.map((s) => toPlace(s, at)).filter((s) => s.d <= maxM).sort((a, b) => a.d - b.d).slice(0, n);
+}
+function searchStops(all, q, at, n = 8) {
+  const words = q.toLowerCase().split(/\s+/).filter(Boolean);
+  const hits = [];
+  for (const s of all) {
+    const name = s[1].toLowerCase();
+    if (words.every((w) => name.includes(w))) hits.push({ ...toPlace(s, at), starts: name.startsWith(words[0]) ? 0 : 1 });
+  }
+  return hits.sort((a, b) => a.starts - b.starts || a.d - b.d).slice(0, n);
+}
+const mapCentre = () => { const c = map.getCenter(); return { lat: c.lat, lon: c.lng }; };
 
 function setPoint(kind, p, { fit = true } = {}) {
-  PL[kind] = { lat: p.lat, lon: p.lon, label: p.label };
+  PL[kind] = { id: p.id, lat: p.lat, lon: p.lon, label: p.label };
   $(`pl-${kind}`).value = p.label;
   let mk = PL.markers[kind];
   if (!mk) {
-    mk = new maplibregl.Marker({ color: kind === 'from' ? '#1a7f4b' : '#e5484d', draggable: true });
-    mk.on('dragend', () => {
-      const ll = mk.getLngLat();
-      setPoint(kind, { lat: ll.lat, lon: ll.lng, label: 'Pinned location' }, { fit: false });
-    });
+    mk = new maplibregl.Marker({ color: kind === 'from' ? '#1a7f4b' : '#e5484d' });
     PL.markers[kind] = mk;
   }
   mk.setLngLat([p.lon, p.lat]).addTo(map);
@@ -142,31 +149,65 @@ function setPoint(kind, p, { fit = true } = {}) {
   PL.results = null; PL.selKey = null;
 }
 
+function showStopList(kind, items, heading) {
+  const sug = $(`pl-${kind}-sug`);
+  const choose = (f) => { sug.hidden = true; sug.replaceChildren(); setPoint(kind, f); };
+  const rows = items.map((f) => h('li', {
+    tabindex: '0', text: `🚏 ${f.label}` + (f.d == null ? '' : ` · ${fmtKm(f.d)}`),
+    onclick: () => choose(f), onkeydown: (ev) => ev.key === 'Enter' && choose(f),
+  }));
+  sug.replaceChildren(...(heading ? [h('li', { class: 'none', text: heading })] : []), ...rows);
+  sug.hidden = false;
+  return rows.length;
+}
+
 function wirePlaceField(kind) {
   const input = $(`pl-${kind}`), sug = $(`pl-${kind}-sug`);
   const hide = () => { sug.hidden = true; sug.replaceChildren(); };
+  const refresh = async () => {
+    const q = input.value.trim();
+    const all = await loadAllStops();
+    if (!all) {
+      sug.replaceChildren(h('li', { class: 'none', text: 'Bus stops are still loading — try again in a moment.' }));
+      sug.hidden = false; return;
+    }
+    const at = mapCentre();
+    if (q.length === 0) return void showStopList(kind, nearestStops(all, at, 8, 4000), 'Bus stops near the map centre');
+    const found = searchStops(all, q, at);
+    if (!showStopList(kind, found)) {
+      sug.replaceChildren(h('li', { class: 'none', text: 'No bus stop matches. Try part of a stop name.' }));
+      sug.hidden = false;
+    }
+  };
+  let timer;
+  input.addEventListener('input', () => { PL[kind] = null; clearTimeout(timer); timer = setTimeout(refresh, 180); });
+  input.addEventListener('focus', () => { if (!PL[kind]) refresh(); });
   input.addEventListener('keydown', async (e) => {
     if (e.key === 'Escape') return hide();
+    if (e.key === 'ArrowDown') { const f = sug.querySelector('li[tabindex]'); if (f) { e.preventDefault(); f.focus(); } return; }
     if (e.key !== 'Enter') return;
     e.preventDefault();
-    const q = input.value.trim();
-    if (q.length < 2) return;
-    sug.replaceChildren(h('li', { class: 'none', text: 'Searching…' })); sug.hidden = false;
-    const found = await searchPlaces(q);
-    sug.replaceChildren(...(found.length ? found.map((f) => h('li', {
-      tabindex: '0', text: `${f.icon} ${f.label}`,
-      onclick: () => { hide(); setPoint(kind, f); },
-      onkeydown: (ev) => ev.key === 'Enter' && (hide(), setPoint(kind, f)),
-    })) : [h('li', { class: 'none', text: 'No matches in Delhi NCR. Try a stop name, or pick on the map.' })]));
+    if (!input.value.trim()) return refresh();
+    clearTimeout(timer);
+    await refresh(); // never pick from a stale list: search for what is typed now
+    const first = sug.querySelector('li[tabindex]');
+    if (first) first.click();
   });
-  input.addEventListener('input', () => { PL[kind] = null; });
+  sug.addEventListener('keydown', (e) => {
+    const cur = document.activeElement;
+    if (e.key === 'ArrowDown' && cur.nextElementSibling) { e.preventDefault(); cur.nextElementSibling.focus(); }
+    if (e.key === 'ArrowUp') { e.preventDefault(); (cur.previousElementSibling && cur.previousElementSibling.tabIndex >= 0 ? cur.previousElementSibling : input).focus(); }
+  });
   document.addEventListener('click', (e) => { if (!sug.contains(e.target) && e.target !== input) hide(); });
   $(`pl-${kind}-map`).onclick = () => {
-    toast(`Click the map to set your ${kind === 'from' ? 'starting point' : 'destination'}`);
+    toast(`Click the map near your ${kind === 'from' ? 'boarding stop' : 'destination stop'} — it snaps to the nearest bus stop`);
     map.getCanvas().classList.add('picking');
-    pickHandler = (ev) => {
+    pickHandler = async (ev) => {
       pickHandler = null; map.getCanvas().classList.remove('picking');
-      setPoint(kind, { lat: ev.lngLat.lat, lon: ev.lngLat.lng, label: 'Pinned location' }, { fit: false });
+      const all = await loadAllStops();
+      const near = all && nearestStops(all, { lat: ev.lngLat.lat, lon: ev.lngLat.lng }, 1, 500)[0];
+      if (near) setPoint(kind, near, { fit: false });
+      else toast('No bus stop within 500 m of that spot. Click closer to a stop.', 'bad');
       return true;
     };
   };
@@ -185,7 +226,12 @@ function locate() {
 $('pl-from-gps').onclick = async () => {
   try {
     const p = await locate();
-    setPoint('from', { lat: p.lat, lon: p.lon, label: 'My location' });
+    const all = await loadAllStops();
+    if (!all) return toast('Bus stops are still loading — try again in a moment.', 'bad');
+    const near = nearestStops(all, p, 8, 1500);
+    if (!near.length) return toast('No bus stop within 1.5 km of your location.', 'bad');
+    map.easeTo({ center: [p.lon, p.lat], zoom: Math.max(map.getZoom(), 15) });
+    showStopList('from', near, 'Bus stops nearest to you — pick one');
   } catch (e) { toast(e.message, 'bad'); }
 };
 $('pl-swap').onclick = () => {
@@ -198,7 +244,7 @@ $('pl-swap').onclick = () => {
 /* ---- run the planner */
 async function runPlan(silent = false) {
   if (!PL.from || !PL.to) {
-    if (!silent) toast('Choose a start and a destination first (type a place and press Enter, or use 📍 / 🗺).', 'bad');
+    if (!silent) toast('Pick a boarding stop and a destination stop from the lists first.', 'bad');
     return;
   }
   const later = document.querySelector('input[name=when]:checked').value === 'later';
