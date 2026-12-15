@@ -38,6 +38,18 @@ STATIC_DIR = Path(__file__).parent / "static"
 WARMUP_MIN_OBS = 50_000
 
 
+def github_file_url(spec: str) -> str:
+    """`github-file:owner/repo@ref/path/to/file.zip` -> contents-API URL (private repos, files up to 100 MB)."""
+    try:
+        repo, rest = spec[len("github-file:") :].split("@", 1)
+        ref, path = rest.split("/", 1)
+        if repo.count("/") != 1 or not ref or not path:
+            raise ValueError
+    except ValueError:
+        raise RuntimeError("GTFS_STATIC_URL must look like github-file:owner/repo@branch/path/file.zip") from None
+    return f"https://api.github.com/repos/{repo}/contents/{path}?ref={ref}"
+
+
 async def resolve_github_asset(client: httpx.AsyncClient, spec: str, headers: dict[str, str]) -> str:
     """`github:owner/repo@tag/file.zip` -> API URL of that release asset (works for private repos)."""
     try:
@@ -89,9 +101,13 @@ class Runtime:
                 # Private download. httpx drops Authorization on cross-host redirects, so the token
                 # is not forwarded to the storage host GitHub redirects to.
                 headers["Authorization"] = f"Bearer {s.gtfs_static_token}"
-                if url.startswith("github:"):
-                    url = await resolve_github_asset(client, url, headers)
-                headers["Accept"] = "application/octet-stream"
+                if url.startswith("github-file:"):
+                    url = github_file_url(url)  # file in a private repo, via the contents API
+                    headers["Accept"] = "application/vnd.github.raw+json"
+                else:
+                    if url.startswith("github:"):
+                        url = await resolve_github_asset(client, url, headers)
+                    headers["Accept"] = "application/octet-stream"
             log.info("downloading static GTFS from %s", url.split("?")[0])  # type: ignore[union-attr]
             async with client.stream("GET", url, params=params or None, headers=headers) as r:  # type: ignore[arg-type]
                 if r.status_code in (401, 403):
