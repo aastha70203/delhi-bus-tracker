@@ -29,11 +29,51 @@ const map = new maplibregl.Map({
   },
 });
 map.addControl(new maplibregl.NavigationControl({ showCompass: false }), 'bottom-right');
+map.addControl(new maplibregl.GeolocateControl({ positionOptions: { enableHighAccuracy: true }, trackUserLocation: true,
+  showAccuracyCircle: false }), 'bottom-right');
+
+/* ---------------------------------------------------------------- theme (light / dark) */
+const isDark = () => document.documentElement.dataset.theme === 'dark';
+function paintBase() {
+  if (!map.getLayer('base')) return;
+  const d = isDark();
+  // Dark mode: dim and desaturate the OSM raster tiles so buses and stops stand out.
+  map.setPaintProperty('base', 'raster-brightness-max', d ? 0.4 : 1);
+  map.setPaintProperty('base', 'raster-saturation', d ? -0.55 : 0);
+  map.setPaintProperty('base', 'raster-contrast', d ? 0.3 : 0);
+  map.setPaintProperty('stops', 'circle-stroke-color', d ? '#93c5fd' : '#334155');
+  map.setPaintProperty('stops', 'circle-color', d ? '#0f172a' : '#fff');
+}
+function setTheme(t) {
+  document.documentElement.dataset.theme = t;
+  try { localStorage.setItem('theme', t); } catch (_) { /* storage blocked */ }
+  $('theme').textContent = t === 'dark' ? '☀️' : '🌙';
+  const m = document.querySelector('meta[name=theme-color]'); if (m) m.content = t === 'dark' ? '#0f172a' : '#ffffff';
+  paintBase();
+}
+$('theme').textContent = isDark() ? '☀️' : '🌙';
+$('theme').onclick = () => setTheme(isDark() ? 'light' : 'dark');
+
+/* count-up animation for the headline numbers */
+const tweens = new WeakMap();
+function setNumber(el, value, fmt = (v) => String(Math.round(v))) {
+  const from = parseFloat(el.dataset.v ?? value), to = value;
+  el.dataset.v = to;
+  if (Number.isNaN(from) || from === to || matchMedia('(prefers-reduced-motion: reduce)').matches) { el.textContent = fmt(to); return; }
+  cancelAnimationFrame(tweens.get(el)); const t0 = performance.now();
+  const step = (t) => {
+    const k = Math.min(1, (t - t0) / 450), e = 1 - (1 - k) ** 3;
+    el.textContent = fmt(from + (to - from) * e);
+    if (k < 1) tweens.set(el, requestAnimationFrame(step));
+  };
+  tweens.set(el, requestAnimationFrame(step));
+}
 
 /* ---------------------------------------------------------------- state */
 const buses = new Map(); // id -> {lat,lon,fromLat,fromLon,toLat,toLon,t0,dur,bearing,kph,route,ts,seen}
 let selectedBus = null, selectedStop = null, routeFilter = null, panelTimer = null, panelToken = 0;
 let mode = 'live';
+const routeNames = new Map(); // route_id -> short name, for tooltips
 let pickHandler = null; // set by planner.js while the user is choosing a point on the map
 
 function upsert(row, snapshot) {
@@ -76,6 +116,9 @@ map.on('load', () => {
     paint: { 'circle-radius': 5, 'circle-color': '#0b6bcb', 'circle-stroke-color': '#fff', 'circle-stroke-width': 2 } });
   map.addLayer({ id: 'bus-sel', type: 'circle', source: 'buses', filter: ['==', ['get', 'id'], ''],
     paint: { 'circle-radius': 17, 'circle-color': 'rgba(11,107,203,.18)', 'circle-stroke-color': '#0b6bcb', 'circle-stroke-width': 2 } });
+  map.addLayer({ id: 'bus-halo', type: 'circle', source: 'buses', maxzoom: 15,
+    paint: { 'circle-radius': ['interpolate', ['linear'], ['zoom'], 9, 7, 13, 15, 15, 20], 'circle-color': SPEED_COLOR,
+      'circle-opacity': .34, 'circle-blur': .9 } });
   map.addLayer({ id: 'bus-dot', type: 'circle', source: 'buses',
     paint: { 'circle-radius': ['interpolate', ['linear'], ['zoom'], 9, 4, 13, 8, 17, 12], 'circle-color': SPEED_COLOR,
       'circle-stroke-color': '#fff', 'circle-stroke-width': 1.5 } });
@@ -110,6 +153,19 @@ map.on('load', () => {
   const toggle = document.getElementById('stops-toggle');
   if (toggle) toggle.addEventListener('change', () =>
     map.setLayoutProperty('stops', 'visibility', toggle.checked ? 'visible' : 'none'));
+  // Bus tooltip on hover: route number and speed.
+  const busTip = new maplibregl.Popup({ closeButton: false, closeOnClick: false, offset: 14, className: 'bus-tip' });
+  map.on('mousemove', 'bus-dot', (e) => {
+    const f = e.features && e.features[0]; if (!f) return;
+    const { route, kph } = f.properties;
+    const name = routeNames.get(route) || route || 'Bus';
+    const node = document.createElement('span');
+    const b = document.createElement('b'); b.textContent = '🚌 ' + name;
+    node.append(b, document.createTextNode(kph >= 0 ? ` · ${Math.round(kph)} km/h` : ' · speed n/a'));
+    busTip.setLngLat(f.geometry.coordinates).setDOMContent(node).addTo(map);
+  });
+  map.on('mouseleave', 'bus-dot', () => busTip.remove());
+  paintBase();
   map.on('moveend', onViewChange);
   loadRoutes(); loadStops(); connect(); requestAnimationFrame(frame);
 });
@@ -133,7 +189,8 @@ function frame(t) {
       properties: { id, bearing: b.bearing, kph: b.kph, route: b.route || '' } });
   }
   src.setData({ type: 'FeatureCollection', features: feats });
-  $('n-view').textContent = inView;
+  setNumber($('n-view'), inView);
+  if (selectedBus && map.getLayer('bus-sel')) map.setPaintProperty('bus-sel', 'circle-radius', 17 + 3 * Math.sin(t / 260));
 }
 
 /* ---------------------------------------------------------------- websocket */
@@ -202,12 +259,15 @@ async function loadStops(attempt = 0) {
   } catch (_) { /* retry below */ }
   if (attempt < 40) setTimeout(() => loadStops(attempt + 1), 5000);
 }
-async function loadRoutes() {
-  const r = await fetch('/api/routes'); if (!r.ok) return;
-  const dl = $('routes');
-  for (const rt of (await r.json()).routes) {
+async function loadRoutes(attempt = 0) {
+  let routes = [];
+  try { const r = await fetch('/api/routes'); if (r.ok) routes = (await r.json()).routes; } catch (_) { /* retry */ }
+  if (!routes.length) { if (attempt < 40) setTimeout(() => loadRoutes(attempt + 1), 5000); return; }
+  const dl = $('routes'); dl.replaceChildren();
+  for (const rt of routes) {
     const o = document.createElement('option'); o.value = rt.short_name || rt.route_id; o.label = rt.long_name;
     o.dataset.id = rt.route_id; dl.appendChild(o);
+    routeNames.set(rt.route_id, rt.short_name || rt.route_id);
   }
 }
 $('route').addEventListener('change', (e) => {
@@ -301,7 +361,7 @@ function setBanner(text, kind) {
 async function pollStats() {
   try {
     const s = await (await fetch('/api/stats')).json();
-    $('n-total').textContent = s.vehicles;
+    setNumber($('n-total'), s.vehicles);
     const a = s.eta_accuracy;
     $('eta-acc').firstElementChild.textContent = a && a.samples >= 20 ? `±${Math.round(a.mae_s)}s` : '–';
     mode = s.mode;
@@ -317,3 +377,10 @@ async function pollStats() {
   } catch (_) { /* transient */ }
 }
 pollStats(); setInterval(pollStats, 10000);
+
+/* ---------------------------------------------------------------- keyboard shortcuts */
+document.addEventListener('keydown', (e) => {
+  const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement && document.activeElement.tagName);
+  if (e.key === '/' && !typing && !e.ctrlKey && !e.metaKey) { e.preventDefault(); $('route').focus(); $('route').select(); }
+  else if (e.key === 'Escape' && !typing && !$('panel').hidden) closePanel();
+});
