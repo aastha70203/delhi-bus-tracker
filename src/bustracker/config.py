@@ -24,6 +24,7 @@ class Settings:
     otd_api_key: str | None = None
     vehicle_positions_url: str = DEFAULT_VP_URL
     gtfs_static_url: str | None = None
+    gtfs_static_token: str | None = None  # bearer token for a private download (e.g. GitHub release asset)
     gtfs_static_path: Path | None = None
     poll_interval_s: float = 10.0
     # Added to every vehicle timestamp. Some AVL feeds report local time as if it were UTC
@@ -70,6 +71,7 @@ class Settings:
             otd_api_key=e("OTD_API_KEY") or None,
             vehicle_positions_url=e("VEHICLE_POSITIONS_URL", DEFAULT_VP_URL),
             gtfs_static_url=e("GTFS_STATIC_URL") or None,
+            gtfs_static_token=e("GTFS_STATIC_TOKEN") or None,
             gtfs_static_path=Path(static_path) if static_path else None,
             poll_interval_s=float(e("POLL_INTERVAL_S", "10")),
             feed_ts_offset_s=int(e("FEED_TS_OFFSET_S", "0")),

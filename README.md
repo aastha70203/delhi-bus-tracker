@@ -68,7 +68,10 @@ Live mode needs two things from the [Delhi Transport Stack](https://delhi.transp
 1. Register at <https://delhi.transportstack.in/>, open *Data & Services* → **Delhi Buses: GTFS-RT feed** and subscribe.
    On approval the **API key is emailed to you** (sent as the `x-api-key` header).
 2. Open **Delhi Buses: GTFS Static Data**, request it and click *Download Now*. The file needs your login, so host the zip
-   somewhere public-by-URL (or mount it and set `GTFS_STATIC_PATH`) and use that as the link.
+   somewhere private. The data licence forbids public redistribution, so don't commit it or publish it in a public repo.
+   Recommended: attach the zip to a release of a **private** GitHub repo and set
+   `GTFS_STATIC_URL=github:<owner>/<repo>@<tag>/<file>.zip` plus `GTFS_STATIC_TOKEN=<fine-grained token, Contents: read-only>`.
+   Alternatively mount it and set `GTFS_STATIC_PATH`.
 3. Set environment variables (`.env` locally, or *Environment* in Render):
    `OTD_API_KEY=<your key>`, `GTFS_STATIC_URL=<that link>`. Leave `MODE` unset (it becomes `live` when a key is present)
    and remove any old `MODE=sim`.

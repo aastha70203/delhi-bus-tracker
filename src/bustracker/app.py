@@ -38,6 +38,26 @@ STATIC_DIR = Path(__file__).parent / "static"
 WARMUP_MIN_OBS = 50_000
 
 
+async def resolve_github_asset(client: httpx.AsyncClient, spec: str, headers: dict[str, str]) -> str:
+    """`github:owner/repo@tag/file.zip` -> API URL of that release asset (works for private repos)."""
+    try:
+        repo, rest = spec[len("github:") :].split("@", 1)
+        tag, name = rest.split("/", 1)
+    except ValueError:
+        raise RuntimeError("GTFS_STATIC_URL must look like github:owner/repo@tag/file.zip") from None
+    r = await client.get(
+        f"https://api.github.com/repos/{repo}/releases/tags/{tag}",
+        headers={**headers, "Accept": "application/vnd.github+json"},
+    )
+    if r.status_code in (401, 403, 404):
+        raise RuntimeError(f"GitHub refused release lookup (HTTP {r.status_code}): check repo, tag, token")
+    r.raise_for_status()
+    for a in r.json().get("assets", []):
+        if a.get("name") == name:
+            return a["url"]
+    raise RuntimeError(f"release {tag} has no asset named {name}")
+
+
 class Runtime:
     """Holds every long-lived component; created in the lifespan, shared via app.state."""
 
@@ -63,9 +83,17 @@ class Runtime:
         dest = s.data_dir / "gtfs_download.zip"
         url = s.gtfs_static_url
         params = {"key": s.otd_api_key} if s.otd_api_key and "otd.delhi.gov.in" in url and "key=" not in url else {}  # type: ignore[operator]
-        log.info("downloading static GTFS from %s", url.split("?")[0])  # type: ignore[union-attr]
+        headers: dict[str, str] = {}
         async with httpx.AsyncClient(timeout=httpx.Timeout(30, read=300), follow_redirects=True) as client:
-            async with client.stream("GET", url, params=params) as r:  # type: ignore[arg-type]
+            if s.gtfs_static_token:
+                # Private download. httpx drops Authorization on cross-host redirects, so the token
+                # is not forwarded to the storage host GitHub redirects to.
+                headers["Authorization"] = f"Bearer {s.gtfs_static_token}"
+                if url.startswith("github:"):
+                    url = await resolve_github_asset(client, url, headers)
+                headers["Accept"] = "application/octet-stream"
+            log.info("downloading static GTFS from %s", url.split("?")[0])  # type: ignore[union-attr]
+            async with client.stream("GET", url, params=params, headers=headers) as r:  # type: ignore[arg-type]
                 if r.status_code in (401, 403):
                     raise RuntimeError(f"static GTFS download refused (HTTP {r.status_code}): check OTD_API_KEY / URL")
                 r.raise_for_status()

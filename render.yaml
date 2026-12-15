@@ -11,5 +11,6 @@ services:
     envVars:
       # MODE is not pinned: with OTD_API_KEY set the app runs live; without it, the simulator.
       - { key: OTD_API_KEY, sync: false }
-      - { key: GTFS_STATIC_URL, sync: false }   # direct link to the static GTFS zip from the portal
+      - { key: GTFS_STATIC_URL, sync: false }     # e.g. github:owner/private-repo@v1/file.zip
+      - { key: GTFS_STATIC_TOKEN, sync: false }   # read-only token for that private repo
       - { key: FEED_TS_OFFSET_S, value: "0" }   # fix a clock/zone bug in the feed if /api/stats shows a big clock_skew_s
