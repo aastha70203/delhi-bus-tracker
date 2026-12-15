@@ -48,7 +48,10 @@ agency (a GTFS zip + a stream of positions), so every component is exercised end
   walk → wait → ride → walk, with arrival time and a ride-time range. *Leave now* uses the buses actually approaching the
   stop (and only the ones you can reach after walking there); a future time uses the historical pace for that hour and a
   headway-based wait, and is labelled as an estimate. Optionally restrict to one **bus number**.
-* **Find a bus** – type a bus number to see both directions on the map and every live bus on it; **📍 Which bus am I
+  Each result shows the arrival time and likely window and an **approximate fare** (published DTC distance slabs, non-AC
+  and AC; the feed itself has no fares). **No direct bus?** It searches journeys with **one change** (bus A, then bus B
+  from the same or a nearby stop) and times the second bus from when the first arrives.
+* **Find a bus** – type a bus number (partial is fine: `411` finds 411UP, 411DOWN…) to see both directions on the map and every live bus on it; **📍 Which bus am I
   on?** finds the bus nearest your GPS position.
 * **Live trip tracking** – tap *Track this bus* (from the planner, the finder, or any bus on the map: *I'm on this bus*).
   Choose where you're getting off and the tracker shows a countdown, stops remaining and progress, follows the bus on the
@@ -60,6 +63,9 @@ agency (a GTFS zip + a stream of positions), so every component is exercised end
 > **Background limits (honest):** updates are produced by the open page. Phones may throttle or suspend a page that is in
 > the background or locked; the wake-lock helps, but true background push (service worker + a push server) is not built
 > yet — see Roadmap. Geolocation needs HTTPS (fine on a deployed site, and on `localhost`).
+
+* **Phone friendly** – bottom-sheet planner with a drag handle, notch/safe-area support, big touch targets, and an
+  *Add to Home Screen* icon on iPhone and Android. Light and dark themes follow your device.
 
 ## Quick start
 
