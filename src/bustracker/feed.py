@@ -81,7 +81,20 @@ class FeedClient:
         if r.status_code in (401, 403):
             raise RuntimeError(f"feed rejected the request (HTTP {r.status_code}): check OTD_API_KEY")
         r.raise_for_status()
-        vehicles = parse_vehicle_positions(r.content)
+        body = r.content
+        if body[:2] == b"\x1f\x8b":  # gzip body without a Content-Encoding header
+            import gzip
+
+            body = gzip.decompress(body)
+        try:
+            vehicles = parse_vehicle_positions(body)
+        except Exception as e:
+            # Say what came back (status page / JSON error / wrong URL) instead of a bare decode error.
+            head = body[:160].decode("utf-8", "replace").replace("\n", " ").strip()
+            raise RuntimeError(
+                f"feed body is not GTFS-realtime ({type(e).__name__}); content-type={r.headers.get('content-type')!r} "
+                f"bytes={len(body)} starts={head!r}"
+            ) from None
         if self.ts_offset_s:
             for v in vehicles:
                 v.ts += self.ts_offset_s

@@ -80,3 +80,28 @@ async def test_redis_bus_roundtrip_preserves_vehicles():
     await bus.stop()
     assert got and got[0][0].trip_id == "T1" and got[0][0].speed == 4.5
     assert [(v.id, v.lat, v.lon, v.ts) for v in got[0]] == [(v.id, v.lat, v.lon, v.ts) for v in sent]
+
+
+@pytest.mark.asyncio
+async def test_gzip_body_is_decoded():
+    import gzip
+
+    c = FeedClient(
+        "https://example.test/vp.pb",
+        "K",
+        transport=httpx.MockTransport(lambda r: httpx.Response(200, content=gzip.compress(feed_bytes()))),
+    )
+    assert len(await c.fetch()) == 3
+    await c.aclose()
+
+
+@pytest.mark.asyncio
+async def test_non_protobuf_body_is_described():
+    c = FeedClient(
+        "https://example.test/vp.pb",
+        "K",
+        transport=httpx.MockTransport(lambda r: httpx.Response(200, json={"message": "nope"})),
+    )
+    with pytest.raises(RuntimeError, match="not GTFS-realtime.*content-type.*message"):
+        await c.fetch()
+    await c.aclose()
