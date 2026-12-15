@@ -22,7 +22,7 @@ const map = new maplibregl.Map({
         // (https://operations.osmfoundation.org/policies/tiles/): fine for demos; use your own tile
         // provider (MapTiler, Stadia, self-hosted) for production traffic.
         tiles: ['https://tile.openstreetmap.org/{z}/{x}/{y}.png'],
-        attribution: '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
+        attribution: '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors · Bus data: <a href="https://delhi.transportstack.in/">Delhi Transport Stack</a> (DTC / DoT)',
       },
     },
     layers: [{ id: 'base', type: 'raster', source: 'base' }],
