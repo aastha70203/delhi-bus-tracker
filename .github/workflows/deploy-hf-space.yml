@@ -1,0 +1,23 @@
+name: deploy-hf-space
+# Pushes main to a Hugging Face Docker Space. One-time setup: add the repo secret HF_TOKEN
+# (a Hugging Face token with Write access) and the repo variable HF_SPACE ("user/space-name").
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+permissions: { contents: read }
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    env:
+      HF_TOKEN: ${{ secrets.HF_TOKEN }}
+      HF_SPACE: ${{ vars.HF_SPACE }}
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - name: Push to the Space
+        run: |
+          if [ -z "$HF_TOKEN" ] || [ -z "$HF_SPACE" ]; then
+            echo "HF_TOKEN / HF_SPACE not configured - skipping deploy."; exit 0
+          fi
+          git push --force "https://${HF_SPACE%%/*}:${HF_TOKEN}@huggingface.co/spaces/${HF_SPACE}" HEAD:main

@@ -5,6 +5,7 @@ services:
     build: .
     ports: ["8000:8000"]
     env_file: [{ path: .env, required: false }]
+    environment: { PORT: "8000" }
     volumes: ["bt-data:/data"]
     restart: unless-stopped
     profiles: ["", "single"]
@@ -17,14 +18,14 @@ services:
   poller:
     build: .
     env_file: [{ path: .env, required: false }]
-    environment: { REDIS_URL: "redis://redis:6379", INGEST_ENABLED: "true" }
+    environment: { PORT: "8000", REDIS_URL: "redis://redis:6379", INGEST_ENABLED: "true" }
     volumes: ["bt-data:/data"]
     depends_on: [redis]
     profiles: ["scale"]
   web:
     build: .
     env_file: [{ path: .env, required: false }]
-    environment: { REDIS_URL: "redis://redis:6379", INGEST_ENABLED: "false" }
+    environment: { PORT: "8000", REDIS_URL: "redis://redis:6379", INGEST_ENABLED: "false" }
     depends_on: [redis, poller]
     profiles: ["scale"]
   lb:

@@ -1,3 +1,13 @@
+---
+title: Delhi Live Bus Tracker
+emoji: 🚌
+colorFrom: blue
+colorTo: green
+sdk: docker
+app_port: 7860
+pinned: false
+---
+
 # Delhi Live Bus Tracker
 
 Real-time bus positions for Delhi on a live map, with predicted arrival times at every stop.
@@ -52,7 +62,16 @@ simulated traffic (cached in `./data` afterwards).
 | Any Docker host | `docker compose up -d --build` |
 | Render | New → Blueprint → this repo (`render.yaml`) |
 | Fly.io | `fly launch --copy-config --no-deploy && fly volumes create bt_data --size 1 && fly deploy` |
+| Hugging Face Spaces (free) | see [Deploy on Hugging Face](#deploy-on-hugging-face-spaces) |
 | Scaled | `docker compose --profile scale up --build --scale web=3` (nginx → N web replicas ← Redis ← 1 poller) |
+
+### Deploy on Hugging Face Spaces
+1. Create a **Docker** Space (huggingface.co/new-space → SDK: Docker → Blank, hardware: CPU basic, free).
+2. Create a Hugging Face access token with **Write** permission (Settings → Access Tokens).
+3. In this GitHub repo: Settings → Secrets and variables → Actions → add secret `HF_TOKEN` and variable `HF_SPACE` (`your-hf-username/your-space-name`).
+4. Actions → **deploy-hf-space** → Run workflow. It force-pushes `main` to the Space, which builds and starts.
+The front-matter block at the top of this README is what Spaces reads (`sdk: docker`, `app_port: 7860`).
+Free Spaces sleep when idle and the ETA model is re-trained on wake (simulator mode).
 
 The container runs as a non-root user, has a `HEALTHCHECK`, honours `$PORT`, serves liveness at `/healthz`,
 readiness at `/readyz` (503 until the first batch is processed) and Prometheus metrics at `/metrics`.
