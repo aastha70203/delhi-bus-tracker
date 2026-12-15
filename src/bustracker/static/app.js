@@ -30,9 +30,20 @@ const map = new maplibregl.Map({
     layers: [{ id: 'base', type: 'raster', source: 'base' }],
   },
 });
-map.addControl(new maplibregl.NavigationControl({ showCompass: false }), 'bottom-right');
+// Phones: put the zoom / locate buttons at the top right, clear of the bottom sheets.
+const IS_PHONE = () => matchMedia('(max-width: 700px)').matches;
+const CTRL_POS = IS_PHONE() ? 'top-right' : 'bottom-right';
+map.addControl(new maplibregl.NavigationControl({ showCompass: false }), CTRL_POS);
 map.addControl(new maplibregl.GeolocateControl({ positionOptions: { enableHighAccuracy: true }, trackUserLocation: true,
-  showAccuracyCircle: false }), 'bottom-right');
+  showAccuracyCircle: false }), CTRL_POS);
+/* Camera padding so things centre in the part of the map that is not covered by a bottom sheet. */
+function viewPad() {
+  const none = { top: 0, bottom: 0, left: 0, right: 0 };
+  if (!IS_PHONE()) return none;
+  const h = (id) => { const e = $(id); return e && !e.hidden ? e.getBoundingClientRect().height + 14 : 0; };
+  const bottom = Math.min(Math.max(h('planner'), h('panel')) + h('tracker'), window.innerHeight * 0.62);
+  return { top: Math.round($('topbar').getBoundingClientRect().bottom + 8), bottom: Math.round(bottom), left: 0, right: 0 };
+}
 
 /* ---------------------------------------------------------------- theme (light / dark) */
 const isDark = () => document.documentElement.dataset.theme === 'dark';
@@ -128,8 +139,9 @@ map.on('load', () => {
   // fire once per overlapping layer and race each other.
   map.on('click', (e) => {
     if (pickHandler && pickHandler(e)) return;
+    const tol = matchMedia('(pointer: coarse)').matches ? 16 : 6; // fingers are fat
     const hit = (layers) => map.queryRenderedFeatures(
-      [[e.point.x - 6, e.point.y - 6], [e.point.x + 6, e.point.y + 6]], { layers });
+      [[e.point.x - tol, e.point.y - tol], [e.point.x + tol, e.point.y + tol]], { layers });
     let f = hit(['bus-dot', 'bus-arrow']);
     if (f.length) return selectBus(f[0].properties.id);
     f = hit(['route-stops', 'stops']);

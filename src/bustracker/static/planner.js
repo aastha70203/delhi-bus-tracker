@@ -54,7 +54,12 @@ function clearPlanLayers() {
 function fitTo(coords, pad = 80) {
   if (!coords.length) return;
   const b = coords.reduce((bb, c) => bb.extend(c), new maplibregl.LngLatBounds(coords[0], coords[0]));
-  const left = window.innerWidth > 700 && !$('planner').hidden ? 410 : pad;
+  if (IS_PHONE()) {
+    const v = viewPad();
+    map.fitBounds(b, { padding: { top: v.top + 12, bottom: v.bottom + 12, left: 28, right: 28 }, maxZoom: 16, duration: 700 });
+    return;
+  }
+  const left = !$('planner').hidden ? 410 : pad;
   map.fitBounds(b, { padding: { top: 110, bottom: 160, left, right: pad }, maxZoom: 16, duration: 700 });
 }
 
@@ -144,7 +149,7 @@ function setPoint(kind, p, { fit = true } = {}) {
   mk.setLngLat([p.lon, p.lat]).addTo(map);
   if (fit) {
     const pts = ['from', 'to'].filter((k) => PL[k]).map((k) => [PL[k].lon, PL[k].lat]);
-    pts.length === 2 ? fitTo(pts) : map.easeTo({ center: pts[0], zoom: Math.max(map.getZoom(), 14) });
+    pts.length === 2 ? fitTo(pts) : map.easeTo({ center: pts[0], zoom: Math.max(map.getZoom(), 14), padding: viewPad() });
   }
   PL.results = null; PL.selKey = null;
 }
@@ -230,7 +235,7 @@ $('pl-from-gps').onclick = async () => {
     if (!all) return toast('Bus stops are still loading — try again in a moment.', 'bad');
     const near = nearestStops(all, p, 8, 1500);
     if (!near.length) return toast('No bus stop within 1.5 km of your location.', 'bad');
-    map.easeTo({ center: [p.lon, p.lat], zoom: Math.max(map.getZoom(), 15) });
+    map.easeTo({ center: [p.lon, p.lat], zoom: Math.max(map.getZoom(), 15), padding: viewPad() });
     showStopList('from', near, 'Bus stops nearest to you — pick one');
   } catch (e) { toast(e.message, 'bad'); }
 };
@@ -371,7 +376,7 @@ async function showRoute(key) {
     kids.push(h('div', { class: 'dirhead' }, h('i', { style: `background:${color}` }), `→ ${dir.headsign || 'Direction ' + (i + 1)}`, h('small', { text: `· ${dir.buses.length} bus${dir.buses.length === 1 ? '' : 'es'} running` })));
     if (!dir.buses.length) kids.push(h('div', { class: 'note', text: 'No buses currently reporting in this direction.' }));
     for (const b of dir.buses) {
-      kids.push(h('div', { class: 'busrow', onclick: () => map.easeTo({ center: [b.lon, b.lat], zoom: Math.max(map.getZoom(), 14) }) },
+      kids.push(h('div', { class: 'busrow', onclick: () => map.easeTo({ center: [b.lon, b.lat], zoom: Math.max(map.getZoom(), 14), padding: viewPad() }) },
         h('div', { class: 'grow' }, `${b.vehicle_id} · ${b.speed_kph == null ? '–' : b.speed_kph + ' km/h'}`,
           h('small', { text: `${Math.round(b.progress * 100)}% of route${b.next_stop ? ' · next: ' + b.next_stop : ''}` })),
         h('button', { text: 'Track', onclick: (ev) => { ev.stopPropagation(); startTracking({ vid: b.vehicle_id, routeName: d.route.short_name, headsign: dir.headsign }); } })));
@@ -398,7 +403,7 @@ $('fd-here').onclick = async () => {
       if (d <= 150) near.push({ id, b, d });
     }
     near.sort((a, b) => a.d - b.d);
-    map.easeTo({ center: [me.lon, me.lat], zoom: 16 });
+    map.easeTo({ center: [me.lon, me.lat], zoom: 16, padding: viewPad() });
     if (!near.length) {
       box.replaceChildren(h('div', { class: 'note warn', text: `No bus within 150 m of you${me.acc > 100 ? ` (your location is only accurate to ~${Math.round(me.acc)} m)` : ''}.` }));
       return;
@@ -565,7 +570,7 @@ function trackEvents(d) {
 function trackFollow(d) {
   if (!$('tr-follow').checked) return;
   const [, lat, lon] = d.vehicle;
-  map.easeTo({ center: [lon, lat], zoom: Math.max(map.getZoom(), 14.5), duration: 1500 });
+  map.easeTo({ center: [lon, lat], zoom: Math.max(map.getZoom(), 14.5), duration: 1500, padding: viewPad() });
 }
 map.on('dragstart', () => { if (TR.vid) $('tr-follow').checked = false; });  // user took control of the map
 

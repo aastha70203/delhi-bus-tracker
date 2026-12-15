@@ -29,7 +29,7 @@ bustracker = "bustracker.cli:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-bustracker = ["static/*", "static/vendor/*"]
+bustracker = ["static/*", "static/vendor/*", "static/icons/*"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

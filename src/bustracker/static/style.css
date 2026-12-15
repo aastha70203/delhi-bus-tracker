@@ -15,6 +15,11 @@
   --shadow:0 0 0 .5px var(--hair),0 14px 40px rgba(0,0,0,.6);color-scheme:dark}
 
 *{box-sizing:border-box}
+:root{--safe-t:env(safe-area-inset-top,0px);--safe-b:env(safe-area-inset-bottom,0px);--safe-l:env(safe-area-inset-left,0px);--safe-r:env(safe-area-inset-right,0px);
+  --tracker-h:0px;--topbar-h:64px}
+html,body{overscroll-behavior:none;-webkit-tap-highlight-color:transparent;-webkit-text-size-adjust:100%}
+button,select,label,.busrow,.suggest li,td{touch-action:manipulation}
+.grab{display:none}
 html,body{height:100%;margin:0;font:13px/1.45 var(--font);color:var(--fg);background:#000;-webkit-font-smoothing:antialiased;
   letter-spacing:-.006em}
 #map{position:absolute;inset:0}
@@ -27,7 +32,7 @@ input:focus-visible,select:focus-visible,button:focus-visible{outline:2px solid 
 #topbar,#panel,#planner,#tracker,#legend{
   background:var(--bg);box-shadow:var(--shadow);
   -webkit-backdrop-filter:blur(28px) saturate(1.8);backdrop-filter:blur(28px) saturate(1.8)}
-#topbar{position:absolute;top:12px;left:12px;right:12px;display:flex;gap:14px;align-items:center;flex-wrap:wrap;
+#topbar{position:absolute;top:calc(12px + var(--safe-t));left:calc(12px + var(--safe-l));right:calc(12px + var(--safe-r));display:flex;gap:14px;align-items:center;flex-wrap:wrap;
   padding:8px 12px;border-radius:var(--r-lg);max-width:900px;z-index:2}
 .brand{display:flex;gap:10px;align-items:center;margin-right:auto}
 .logo{width:30px;height:30px;color:var(--inv-bg);--logo-fg:var(--inv-fg);flex:none}
@@ -59,9 +64,9 @@ button.primary.wide{background:var(--accent);color:var(--accent-fg);font-weight:
   color:var(--warn-fg);padding:6px 12px;border-radius:var(--r-md);font-size:12px;z-index:2;box-shadow:var(--shadow)}
 #sim-banner[data-kind=bad]{background:#fde8e8;color:#8a1c1c}
 #sim-banner[data-kind=info]{background:#e8f1fd;color:#1a4a8a}
-#panel{position:absolute;right:12px;top:12px;bottom:12px;width:340px;border-radius:var(--r-lg);padding:16px;overflow:auto;z-index:3;
+#panel{position:absolute;right:calc(12px + var(--safe-r));top:calc(12px + var(--safe-t));bottom:calc(12px + var(--safe-b));width:340px;border-radius:var(--r-lg);padding:16px;overflow:auto;z-index:3;
   animation:slideR .32s var(--ease)}
-#planner{position:absolute;left:12px;top:84px;bottom:12px;width:372px;border-radius:var(--r-lg);padding:14px;overflow:auto;z-index:3;
+#planner{position:absolute;left:calc(12px + var(--safe-l));top:calc(84px + var(--safe-t));bottom:calc(12px + var(--safe-b));width:372px;border-radius:var(--r-lg);padding:14px;overflow:auto;z-index:3;
   animation:slideL .32s var(--ease)}
 #tracker{position:absolute;left:50%;transform:translateX(-50%);bottom:62px;width:min(560px,94vw);border-radius:var(--r-lg);
   padding:12px 14px;z-index:4;animation:rise .34s var(--ease)}
@@ -83,7 +88,7 @@ td .sn{display:block;color:var(--muted);font-size:12px}
 .due{color:var(--green)}
 
 /* ---------- legend ---------- */
-#legend{position:absolute;left:12px;bottom:28px;padding:6px 11px;border-radius:var(--r-md);display:flex;gap:12px;font-size:11px;z-index:2;
+#legend{position:absolute;left:calc(12px + var(--safe-l));bottom:calc(28px + var(--safe-b));padding:6px 11px;border-radius:var(--r-md);display:flex;gap:12px;font-size:11px;z-index:2;
   align-items:center;color:var(--muted)}
 #legend i{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:5px}
 #legend .stops-opt{display:inline-flex;align-items:center;gap:5px;cursor:pointer;border-left:.5px solid var(--line);padding-left:12px;color:var(--fg)}
@@ -182,12 +187,6 @@ td .sn{display:block;color:var(--muted);font-size:12px}
   /* keep the tracker clear of the open planner drawer */
   body.planner-open #tracker{left:calc(396px + (100% - 396px) / 2)}
 }
-@media (max-width:700px){
-  #panel{left:8px;right:8px;top:auto;bottom:8px;width:auto;max-height:48vh}
-  #planner{left:8px;right:8px;width:auto;top:auto;bottom:8px;max-height:62vh}
-  #tracker{bottom:8px}#sim-banner{display:none}#legend{display:none}
-  .stats{gap:0}.controls{flex-wrap:wrap}.controls input{width:120px}
-}
 @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 
 /* ---------- tentative arrival summary ---------- */
@@ -198,3 +197,83 @@ td .sn{display:block;color:var(--muted);font-size:12px}
 .eta-big{font-size:28px;font-weight:650;letter-spacing:-.04em;line-height:1.15;font-variant-numeric:tabular-nums}
 .eta-sub{font-size:12px;color:var(--muted)}
 .eta-parts{display:flex;flex-wrap:wrap;gap:4px 12px;margin-top:6px;font-size:12px;color:var(--fg)}
+
+/* ================= phones (iPhone / Android) ================= */
+@media (pointer:coarse){
+  .maplibregl-ctrl-group button{width:42px;height:42px}
+  button.primary,button.wide,.row button,.card .btns button,.tr-head button,.busrow button{min-height:44px}
+  .icon-btn{width:42px;height:42px}
+  .suggest li{padding:12px 10px}
+  .tr-foot label,.radio{min-height:40px}
+  input[type=checkbox],input[type=radio]{width:20px!important;height:20px}
+}
+@media (max-width:700px){
+  html,body{font-size:14px}
+  input,select,textarea{font-size:16px} /* below 16px iOS Safari zooms the page when a field is focused */
+
+  /* top bar: brand + actions on row 1, route filter + live counts on row 2 */
+  #topbar{display:grid;grid-template-columns:1fr auto auto;grid-template-areas:"brand plan theme" "filter filter stats";gap:8px 8px;
+    top:calc(8px + var(--safe-t));left:calc(8px + var(--safe-l));right:calc(8px + var(--safe-r));max-width:none;padding:8px 10px;align-items:center}
+  .brand{grid-area:brand;margin:0;min-width:0}
+  .brand h1{font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .brand>div{min-width:0;overflow:hidden}
+  .sub{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:block}
+  .field input[type=datetime-local]{min-width:0;flex:1 1 100%}
+  .controls{display:contents}
+  #btn-plan{grid-area:plan;min-height:38px}
+  #theme{grid-area:theme}
+  #route{grid-area:filter;width:100%;min-height:40px}
+  .stats{grid-area:stats;gap:0}
+  .stats div{min-width:0;padding:0 8px}
+  .stats b{font-size:16px}
+  #eta-acc{display:none}
+
+  /* map buttons sit top right, under the bar */
+  .maplibregl-ctrl-top-right{top:calc(var(--topbar-h) + 16px + var(--safe-t));right:calc(4px + var(--safe-r))}
+
+  /* bottom sheets */
+  #planner,#panel{left:calc(8px + var(--safe-l));right:calc(8px + var(--safe-r));width:auto;top:auto;
+    bottom:calc(8px + var(--safe-b) + var(--tracker-h));
+    --sheet-h:54vh;--sheet-h:54dvh;
+    max-height:min(var(--sheet-h),calc(100vh - var(--topbar-h) - 40px - var(--tracker-h)));
+    max-height:min(var(--sheet-h),calc(100dvh - var(--topbar-h) - 40px - var(--tracker-h) - var(--safe-t)));
+    padding:26px 14px 14px;border-radius:16px;overscroll-behavior:contain;-webkit-overflow-scrolling:touch;
+    animation:sheetUp .34s var(--ease);transition:transform .25s var(--ease),max-height .25s var(--ease)}
+  #planner.expanded,#panel.expanded{--sheet-h:86vh;--sheet-h:86dvh}
+  @keyframes sheetUp{from{opacity:0;transform:translateY(40px)}to{opacity:1;transform:none}}
+  .grab{display:block;position:absolute;left:0;right:0;top:0;height:26px;cursor:grab;touch-action:none;z-index:2}
+  .grab::before{content:"";position:absolute;left:50%;top:8px;width:38px;height:5px;margin-left:-19px;border-radius:3px;background:var(--line);
+    opacity:.9}
+  #panel #close,#planner .x{top:12px;right:10px;width:32px;height:32px;font-size:20px}
+  #panel #close::after,#planner .x::after{content:"";position:absolute;inset:-8px}
+  #panel h2{margin-right:44px}
+  .tabs{margin-right:44px}
+  .swap{width:36px;height:36px;margin-top:-20px;right:12px;font-size:15px}
+  .suggest{max-height:38vh}
+  td{padding:11px 0}.busrow{padding:11px 0}
+  .card{padding:12px}
+
+  /* tracker docks to the bottom edge, full width */
+  #tracker{left:calc(8px + var(--safe-l));right:calc(8px + var(--safe-r));width:auto;transform:none;bottom:calc(8px + var(--safe-b));
+    animation:sheetUp .34s var(--ease);padding:12px;border-radius:16px}
+  #tr-main{font-size:24px}
+  .tr-foot{gap:2px 14px}
+  .tr-dest select{max-width:60%;min-height:40px}
+
+  /* toasts below the bar; legend + simulated banner only when nothing else is open */
+  #toasts{top:calc(var(--topbar-h) + 20px + var(--safe-t))}
+  #legend{display:flex;left:calc(8px + var(--safe-l));bottom:calc(8px + var(--safe-b));padding:5px 9px;gap:9px;font-size:10px}
+  #legend .stops-opt{padding-left:9px;min-height:28px}
+  #sim-banner{display:block;bottom:calc(44px + var(--safe-b));white-space:normal;text-align:center;max-width:calc(100vw - 24px);font-size:11px}
+  body.sheet-open #legend,body.tracking #legend,body.sheet-open #sim-banner,body.tracking #sim-banner{display:none}
+  .maplibregl-ctrl-attrib{font-size:10px}
+  body.sheet-open .maplibregl-ctrl-bottom-right,body.tracking .maplibregl-ctrl-bottom-right{display:none}
+}
+@media (max-width:700px) and (max-height:420px){ /* tiny landscape-ish phones */
+  #topbar{grid-template-areas:"brand plan theme" "filter filter stats"}
+  #planner.expanded,#panel.expanded{--sheet-h:80vh;--sheet-h:80dvh}
+}
+@media (min-width:701px) and (max-height:520px){ /* landscape phones keep the desktop layout but tighter */
+  #topbar{padding:6px 12px}#planner{top:calc(64px + var(--safe-t))}
+  .stats b{font-size:16px}
+}
