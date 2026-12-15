@@ -316,6 +316,13 @@ class StaticData:
         r = self.con.execute("SELECT * FROM stops WHERE stop_id=?", (stop_id,)).fetchone()
         return dict(r) if r else None
 
+    def all_stops(self) -> list[list]:
+        """Every stop as compact [id, name, lat, lon] rows (for drawing them all on the map)."""
+        return [
+            [r[0], r[1], round(r[2], 5), round(r[3], 5)]
+            for r in self.con.execute("SELECT stop_id, name, lat, lon FROM stops ORDER BY stop_id")
+        ]
+
     def stops_in_bbox(self, w: float, s: float, e: float, n: float, limit: int = 600) -> list[dict]:
         rows = self.con.execute(
             "SELECT * FROM stops WHERE lat BETWEEN ? AND ? AND lon BETWEEN ? AND ? LIMIT ?",

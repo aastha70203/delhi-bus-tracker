@@ -69,9 +69,9 @@ map.on('load', () => {
 
   map.addLayer({ id: 'route-line', type: 'line', source: 'route-line',
     paint: { 'line-color': '#0b6bcb', 'line-width': 4, 'line-opacity': .65 } });
-  map.addLayer({ id: 'stops', type: 'circle', source: 'stops', minzoom: 13.5,
-    paint: { 'circle-radius': ['interpolate', ['linear'], ['zoom'], 13.5, 3, 17, 7], 'circle-color': '#fff',
-      'circle-stroke-color': '#334155', 'circle-stroke-width': 1.5 } });
+  map.addLayer({ id: 'stops', type: 'circle', source: 'stops', minzoom: 11,
+    paint: { 'circle-radius': ['interpolate', ['linear'], ['zoom'], 11, 1.6, 13.5, 3.2, 17, 7], 'circle-color': '#fff',
+      'circle-stroke-color': '#334155', 'circle-stroke-width': ['interpolate', ['linear'], ['zoom'], 11, .6, 14, 1.5] } });
   map.addLayer({ id: 'route-stops', type: 'circle', source: 'route-stops',
     paint: { 'circle-radius': 5, 'circle-color': '#0b6bcb', 'circle-stroke-color': '#fff', 'circle-stroke-width': 2 } });
   map.addLayer({ id: 'bus-sel', type: 'circle', source: 'buses', filter: ['==', ['get', 'id'], ''],
@@ -99,8 +99,19 @@ map.on('load', () => {
     map.on('mouseenter', l, () => (map.getCanvas().style.cursor = 'pointer'));
     map.on('mouseleave', l, () => (map.getCanvas().style.cursor = ''));
   }
+  // Stop name on hover (desktop); tapping a stop opens its arrivals panel.
+  const tip = new maplibregl.Popup({ closeButton: false, closeOnClick: false, offset: 10, className: 'stop-tip' });
+  map.on('mousemove', 'stops', (e) => {
+    const f = e.features && e.features[0];
+    if (!f) return;
+    tip.setLngLat(f.geometry.coordinates).setText(f.properties.name).addTo(map);
+  });
+  map.on('mouseleave', 'stops', () => tip.remove());
+  const toggle = document.getElementById('stops-toggle');
+  if (toggle) toggle.addEventListener('change', () =>
+    map.setLayoutProperty('stops', 'visibility', toggle.checked ? 'visible' : 'none'));
   map.on('moveend', onViewChange);
-  loadRoutes(); onViewChange(); connect(); requestAnimationFrame(frame);
+  loadRoutes(); loadStops(); connect(); requestAnimationFrame(frame);
 });
 
 let lastDraw = 0, inView = 0;
@@ -171,16 +182,25 @@ setInterval(() => {
 let stopsTimer;
 function onViewChange() {
   clearTimeout(subTimer); subTimer = setTimeout(sendSub, 250);
-  clearTimeout(stopsTimer); stopsTimer = setTimeout(loadStops, 350);
 }
-async function loadStops() {
-  if (map.getZoom() < 13.5) { map.getSource('stops').setData({ type: 'FeatureCollection', features: [] }); return; }
-  const b = map.getBounds();
-  const r = await fetch(`/api/stops?bbox=${b.getWest()},${b.getSouth()},${b.getEast()},${b.getNorth()}`);
-  if (!r.ok) return;
-  const { stops } = await r.json();
-  map.getSource('stops').setData({ type: 'FeatureCollection', features: stops.map((s) => ({
-    type: 'Feature', geometry: { type: 'Point', coordinates: [s.lon, s.lat] }, properties: { id: s.stop_id, name: s.name } })) });
+// All stops are loaded once (compact, gzipped) and drawn as a single layer. The static data loads
+// in the background on the server, so retry until it is there.
+let stopsLoaded = false;
+async function loadStops(attempt = 0) {
+  if (stopsLoaded) return;
+  try {
+    const r = await fetch('/api/stops/all');
+    if (r.ok) {
+      const { stops } = await r.json();
+      if (stops.length) {
+        stopsLoaded = true;
+        map.getSource('stops').setData({ type: 'FeatureCollection', features: stops.map((s) => ({
+          type: 'Feature', geometry: { type: 'Point', coordinates: [s[3], s[2]] }, properties: { id: s[0], name: s[1] } })) });
+        return;
+      }
+    }
+  } catch (_) { /* retry below */ }
+  if (attempt < 40) setTimeout(() => loadStops(attempt + 1), 5000);
 }
 async function loadRoutes() {
   const r = await fetch('/api/routes'); if (!r.ok) return;

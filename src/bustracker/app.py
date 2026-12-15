@@ -431,6 +431,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         w, s, e, n = _parse_bbox(bbox)
         return {"stops": rt.static.stops_in_bbox(w, s, e, n, limit)}
 
+    @app.get("/api/stops/all")
+    async def stops_all(request: Request):
+        """All stops, compact. Cached per static load; the client draws them as one layer."""
+        rt = rt_of(request)
+        if not rt.static:
+            return {"stops": []}
+        cached = getattr(rt, "_all_stops", None)
+        if cached is None or cached[0] is not rt.static:
+            cached = (rt.static, await asyncio.to_thread(rt.static.all_stops))
+            rt._all_stops = cached
+        return JSONResponse({"stops": cached[1]}, headers={"Cache-Control": "public, max-age=300"})
+
     @app.get("/api/stops/{stop_id}/arrivals")
     async def arrivals(request: Request, stop_id: str):
         rt = rt_of(request)

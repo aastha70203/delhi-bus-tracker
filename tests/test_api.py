@@ -131,3 +131,15 @@ def test_stop_search_route_lookup_and_track(client):
     t = client.get(f"/api/track/{vid}?dest={b['stop_id']}").json()
     assert t["tracked"] and t["dest"]["stop_id"] == b["stop_id"]
     assert client.get("/api/track/NOPE").status_code == 404
+
+
+def test_all_stops_compact(client):
+    r = client.get("/api/stops/all")
+    assert r.status_code == 200
+    stops = r.json()["stops"]
+    assert len(stops) > 10
+    sid, name, lat, lon = stops[0]
+    assert isinstance(sid, str) and isinstance(name, str) and 28 < lat < 29.3 and 76 < lon < 78
+    # same ids the arrivals endpoint knows
+    assert client.get(f"/api/stops/{sid}/arrivals").status_code == 200
+    assert "max-age" in r.headers["cache-control"]

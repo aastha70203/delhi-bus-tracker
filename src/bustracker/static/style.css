@@ -113,3 +113,6 @@ button.primary.wide{border:0;background:var(--accent)}
 
 #sim-banner[data-kind=bad]{background:#fde8e8;border-color:#f3b4b4;color:#8a1c1c}
 #sim-banner[data-kind=info]{background:#e8f1fd;border-color:#b4d0f3;color:#1a4a8a}
+#legend .stops-opt{display:inline-flex;align-items:center;gap:4px;cursor:pointer;border-left:1px solid #d9dce3;padding-left:10px}
+#legend .stops-opt input{margin:0}
+.stop-tip .maplibregl-popup-content{padding:4px 8px;font-size:12px;border-radius:6px;box-shadow:var(--shadow)}
