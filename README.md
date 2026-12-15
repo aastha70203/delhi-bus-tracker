@@ -60,7 +60,7 @@ simulated traffic (cached in `./data` afterwards).
 | Target | How |
 |---|---|
 | Any Docker host | `docker compose up -d --build` |
-| Render | New → Blueprint → this repo (`render.yaml`) |
+| Render (free plan) | New → Blueprint → this repo (`render.yaml`); sleeps when idle |
 | Fly.io | `fly launch --copy-config --no-deploy && fly volumes create bt_data --size 1 && fly deploy` |
 | Hugging Face Spaces (free) | see [Deploy on Hugging Face](#deploy-on-hugging-face-spaces) |
 | Scaled | `docker compose --profile scale up --build --scale web=3` (nginx → N web replicas ← Redis ← 1 poller) |
