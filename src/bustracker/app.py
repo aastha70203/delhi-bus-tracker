@@ -28,6 +28,7 @@ from .feed import FeedClient, poll_loop
 from .gtfs_static import StaticData, load_gtfs_zip
 from .hub import Hub
 from .pipeline import Pipeline
+from .planner import MAX_HORIZON_S, plan
 from .simulator import FleetSim, build_network, sim_loop, write_gtfs_zip
 from .state import VehicleStore
 
@@ -183,6 +184,17 @@ def _parse_bbox(bbox: str) -> tuple[float, float, float, float]:
     return w, s, e, n
 
 
+def _parse_point(raw: str, name: str, bbox: tuple[float, float, float, float]) -> tuple[float, float]:
+    try:
+        lat, lon = (float(x) for x in raw.split(","))
+    except ValueError:
+        raise HTTPException(400, f"{name} must be 'lat,lon'") from None
+    w, s, e, n = bbox
+    if not (s <= lat <= n and w <= lon <= e):
+        raise HTTPException(400, f"{name} is outside the supported area (Delhi NCR)")
+    return lat, lon
+
+
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or Settings.from_env()
     logging.basicConfig(level=settings.log_level, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -272,10 +284,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return {"count": len(vs), "vehicles": [v.to_wire() for v in vs[:limit]]}
 
     @app.get("/api/vehicles/{vehicle_id}")
-    async def vehicle(request: Request, vehicle_id: str):
+    async def vehicle(request: Request, vehicle_id: str, stops: int = Query(15, ge=1, le=100)):
         rt = rt_of(request)
         assert rt.pipeline
-        d = rt.pipeline.vehicle_detail(vehicle_id)
+        d = rt.pipeline.vehicle_detail(vehicle_id, max_stops=stops)
         if d is None:
             raise HTTPException(404, "vehicle not found")
         return d
@@ -305,6 +317,55 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def routes(request: Request):
         rt = rt_of(request)
         return {"routes": rt.static.routes() if rt.static else []}
+
+    @app.get("/api/routes/{route_key}")
+    async def route_detail(request: Request, route_key: str):
+        rt = rt_of(request)
+        assert rt.pipeline
+        r = rt.static.find_route(route_key) if rt.static else None
+        d = rt.pipeline.route_detail(r["route_id"]) if r else None
+        if d is None:
+            raise HTTPException(404, "no such bus number")
+        return d
+
+    @app.get("/api/stops/search")
+    async def stop_search(request: Request, q: str = Query(min_length=2, max_length=60), limit: int = Query(8, le=20)):
+        rt = rt_of(request)
+        return {"stops": rt.static.search_stops(q.strip(), limit) if rt.static else []}
+
+    @app.get("/api/plan")
+    async def plan_trip(
+        request: Request,
+        origin: str = Query(alias="from"),
+        to: str = Query(),
+        depart: str = "now",
+        route: str | None = Query(None, max_length=20),
+    ):
+        """Door-to-door options. `depart` is "now" or a unix timestamp within the next 48 h."""
+        rt = rt_of(request)
+        assert rt.pipeline
+        a = _parse_point(origin, "from", rt.settings.geo_bbox)
+        b = _parse_point(to, "to", rt.settings.geo_bbox)
+        now = time.time()
+        when = None
+        if depart != "now":
+            try:
+                when = float(depart)
+            except ValueError:
+                raise HTTPException(400, "depart must be 'now' or a unix timestamp") from None
+            if when < now - 300 or when > now + MAX_HORIZON_S:
+                raise HTTPException(400, "depart must be within the next 48 hours")
+        return plan(rt.pipeline, a, b, when, now, route)
+
+    @app.get("/api/track/{vehicle_id}")
+    async def track(request: Request, vehicle_id: str, dest: str | None = Query(None, max_length=40)):
+        """Rider's view of one bus: next stop, optional destination stop, progress, status."""
+        rt = rt_of(request)
+        assert rt.pipeline
+        d = rt.pipeline.track(vehicle_id, dest)
+        if d is None:
+            raise HTTPException(404, "vehicle not reporting")
+        return d
 
     # ------------------------------------------------------------ WebSocket
     @app.websocket("/ws")

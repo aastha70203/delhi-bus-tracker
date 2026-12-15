@@ -1,0 +1,536 @@
+/* Trip planner, bus finder and live trip tracker.
+ * Loaded after app.js and relies on its globals: map, buses, $, el, selectStop, pickHandler.
+ * All server/geocoder-provided text goes through textContent (the `h` helper), never innerHTML. */
+'use strict';
+
+/* ---------------------------------------------------------------- helpers */
+const h = (tag, props = {}, ...kids) => {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(props)) {
+    if (k === 'class') e.className = v;
+    else if (k === 'text') e.textContent = v;
+    else if (k.startsWith('on')) e[k] = v;
+    else e.setAttribute(k, v);
+  }
+  for (const k of kids.flat()) if (k != null && k !== false) e.append(k);
+  return e;
+};
+const fmtDur = (s) => {
+  const m = Math.round(s / 60);
+  if (m < 1) return '<1 min';
+  return m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${String(m % 60).padStart(2, '0')} min`;
+};
+const fmtClock = (ts) => new Date(ts * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+const fmtKm = (m) => (m < 950 ? `${Math.round(m / 10) * 10} m` : `${(m / 1000).toFixed(1)} km`);
+
+function toast(msg, kind = '') {
+  const t = h('div', { class: 'toast ' + kind, text: msg });
+  $('toasts').append(t);
+  setTimeout(() => t.remove(), kind === 'important' ? 9000 : 4500);
+}
+
+/* ---------------------------------------------------------------- map layers */
+const KIND_COLOR = ['match', ['get', 'kind'], 'board', '#0b6bcb', 'alight', '#e5484d', 'bus', '#1a7f4b', '#334155'];
+map.on('load', () => {
+  const empty = { type: 'FeatureCollection', features: [] };
+  for (const id of ['plan-line', 'plan-walk', 'plan-stops', 'finder-line']) map.addSource(id, { type: 'geojson', data: empty });
+  map.addLayer({ id: 'finder-line', type: 'line', source: 'finder-line',
+    paint: { 'line-color': ['get', 'color'], 'line-width': 4, 'line-opacity': 0.7 } }, 'bus-sel');
+  map.addLayer({ id: 'plan-walk', type: 'line', source: 'plan-walk',
+    paint: { 'line-color': '#64748b', 'line-width': 3, 'line-dasharray': [1.5, 1.5] } }, 'bus-sel');
+  map.addLayer({ id: 'plan-line', type: 'line', source: 'plan-line',
+    paint: { 'line-color': '#0b6bcb', 'line-width': 6, 'line-opacity': 0.8 } }, 'bus-sel');
+  map.addLayer({ id: 'plan-stops', type: 'circle', source: 'plan-stops',
+    paint: { 'circle-radius': ['match', ['get', 'kind'], 'stop', 3.5, 7], 'circle-color': KIND_COLOR,
+      'circle-stroke-color': '#fff', 'circle-stroke-width': 2 } }, 'bus-sel');
+});
+const setSrc = (id, data) => map.getSource(id) && map.getSource(id).setData(data);
+const FC = (features) => ({ type: 'FeatureCollection', features });
+const line = (coords, props = {}) => ({ type: 'Feature', geometry: { type: 'LineString', coordinates: coords }, properties: props });
+const pt = (lon, lat, props) => ({ type: 'Feature', geometry: { type: 'Point', coordinates: [lon, lat] }, properties: props });
+function clearPlanLayers() {
+  for (const s of ['plan-line', 'plan-walk', 'plan-stops', 'finder-line']) setSrc(s, FC([]));
+}
+function fitTo(coords, pad = 80) {
+  if (!coords.length) return;
+  const b = coords.reduce((bb, c) => bb.extend(c), new maplibregl.LngLatBounds(coords[0], coords[0]));
+  const left = window.innerWidth > 700 && !$('planner').hidden ? 410 : pad;
+  map.fitBounds(b, { padding: { top: 110, bottom: 160, left, right: pad }, maxZoom: 16, duration: 700 });
+}
+
+/* ---------------------------------------------------------------- planner drawer */
+const PL = { from: null, to: null, markers: {}, results: null, selKey: null, timer: null };
+
+function openPlanner(tab) {
+  $('planner').hidden = false;
+  document.body.classList.add('planner-open');
+  $('btn-plan').setAttribute('aria-expanded', 'true');
+  if (tab) switchTab(tab);
+}
+function closePlanner() {
+  $('planner').hidden = true;
+  document.body.classList.remove('planner-open');
+  $('btn-plan').setAttribute('aria-expanded', 'false');
+}
+$('btn-plan').onclick = () => ($('planner').hidden ? openPlanner() : closePlanner());
+$('pl-close').onclick = closePlanner;
+
+function switchTab(name) {
+  for (const b of document.querySelectorAll('.tabs button')) b.classList.toggle('on', b.dataset.tab === name);
+  $('pane-plan').hidden = name !== 'plan';
+  $('pane-find').hidden = name !== 'find';
+  clearPlanLayers();
+  if (name === 'plan' && PL.results && PL.selKey) drawOption(PL.results.options.find((o) => o.key === PL.selKey), false);
+}
+for (const b of document.querySelectorAll('.tabs button')) b.onclick = () => switchTab(b.dataset.tab);
+
+/* ---- departure time */
+const whenInput = $('pl-when');
+function roundedLocalISO(ms) {
+  const d = new Date(ms); d.setMinutes(Math.ceil(d.getMinutes() / 5) * 5, 0, 0);
+  const z = new Date(d.getTime() - d.getTimezoneOffset() * 60000);
+  return z.toISOString().slice(0, 16);
+}
+for (const r of document.querySelectorAll('input[name=when]')) {
+  r.onchange = () => {
+    const later = document.querySelector('input[name=when]:checked').value === 'later';
+    whenInput.disabled = !later;
+    if (later) {
+      whenInput.min = roundedLocalISO(Date.now());
+      whenInput.max = roundedLocalISO(Date.now() + 47 * 3600e3);
+      if (!whenInput.value) whenInput.value = roundedLocalISO(Date.now() + 30 * 60e3);
+    }
+  };
+}
+
+/* ---- places: type + Enter, 📍 my location, 🗺 pick on map, or drag the marker */
+const NOMINATIM = 'https://nominatim.openstreetmap.org/search';
+async function searchPlaces(q) {
+  const m = q.match(/^\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*$/);
+  if (m) return [{ label: `${m[1]}, ${m[2]}`, lat: +m[1], lon: +m[2], icon: '📍' }];
+  const enc = encodeURIComponent(q);
+  const [stops, places] = await Promise.allSettled([
+    fetch(`/api/stops/search?q=${enc}`).then((r) => (r.ok ? r.json() : { stops: [] })),
+    fetch(`${NOMINATIM}?format=jsonv2&limit=5&countrycodes=in&viewbox=76.6,29.2,77.9,28.0&bounded=1&q=${enc}`)
+      .then((r) => r.json()),
+  ]);
+  const out = [];
+  if (stops.status === 'fulfilled') for (const s of stops.value.stops) out.push({ label: s.name, lat: s.lat, lon: s.lon, icon: '🚏' });
+  if (places.status === 'fulfilled' && Array.isArray(places.value)) {
+    for (const p of places.value) out.push({ label: p.display_name.split(',').slice(0, 3).join(','), lat: +p.lat, lon: +p.lon, icon: '📍' });
+  }
+  return out;
+}
+
+function setPoint(kind, p, { fit = true } = {}) {
+  PL[kind] = { lat: p.lat, lon: p.lon, label: p.label };
+  $(`pl-${kind}`).value = p.label;
+  let mk = PL.markers[kind];
+  if (!mk) {
+    mk = new maplibregl.Marker({ color: kind === 'from' ? '#1a7f4b' : '#e5484d', draggable: true });
+    mk.on('dragend', () => {
+      const ll = mk.getLngLat();
+      setPoint(kind, { lat: ll.lat, lon: ll.lng, label: 'Pinned location' }, { fit: false });
+    });
+    PL.markers[kind] = mk;
+  }
+  mk.setLngLat([p.lon, p.lat]).addTo(map);
+  if (fit) {
+    const pts = ['from', 'to'].filter((k) => PL[k]).map((k) => [PL[k].lon, PL[k].lat]);
+    pts.length === 2 ? fitTo(pts) : map.easeTo({ center: pts[0], zoom: Math.max(map.getZoom(), 14) });
+  }
+  PL.results = null; PL.selKey = null;
+}
+
+function wirePlaceField(kind) {
+  const input = $(`pl-${kind}`), sug = $(`pl-${kind}-sug`);
+  const hide = () => { sug.hidden = true; sug.replaceChildren(); };
+  input.addEventListener('keydown', async (e) => {
+    if (e.key === 'Escape') return hide();
+    if (e.key !== 'Enter') return;
+    e.preventDefault();
+    const q = input.value.trim();
+    if (q.length < 2) return;
+    sug.replaceChildren(h('li', { class: 'none', text: 'Searching…' })); sug.hidden = false;
+    const found = await searchPlaces(q);
+    sug.replaceChildren(...(found.length ? found.map((f) => h('li', {
+      tabindex: '0', text: `${f.icon} ${f.label}`,
+      onclick: () => { hide(); setPoint(kind, f); },
+      onkeydown: (ev) => ev.key === 'Enter' && (hide(), setPoint(kind, f)),
+    })) : [h('li', { class: 'none', text: 'No matches in Delhi NCR. Try a stop name, or pick on the map.' })]));
+  });
+  input.addEventListener('input', () => { PL[kind] = null; });
+  document.addEventListener('click', (e) => { if (!sug.contains(e.target) && e.target !== input) hide(); });
+  $(`pl-${kind}-map`).onclick = () => {
+    toast(`Click the map to set your ${kind === 'from' ? 'starting point' : 'destination'}`);
+    map.getCanvas().classList.add('picking');
+    pickHandler = (ev) => {
+      pickHandler = null; map.getCanvas().classList.remove('picking');
+      setPoint(kind, { lat: ev.lngLat.lat, lon: ev.lngLat.lng, label: 'Pinned location' }, { fit: false });
+      return true;
+    };
+  };
+}
+wirePlaceField('from'); wirePlaceField('to');
+
+function locate() {
+  return new Promise((resolve, reject) => {
+    if (!navigator.geolocation) return reject(new Error('This browser has no location support.'));
+    navigator.geolocation.getCurrentPosition(
+      (p) => resolve({ lat: p.coords.latitude, lon: p.coords.longitude, acc: p.coords.accuracy }),
+      (e) => reject(new Error(e.code === 1 ? 'Location permission was denied.' : 'Could not get your location.')),
+      { enableHighAccuracy: true, timeout: 12000, maximumAge: 10000 });
+  });
+}
+$('pl-from-gps').onclick = async () => {
+  try {
+    const p = await locate();
+    setPoint('from', { lat: p.lat, lon: p.lon, label: 'My location' });
+  } catch (e) { toast(e.message, 'bad'); }
+};
+$('pl-swap').onclick = () => {
+  const a = PL.from, b = PL.to;
+  PL.from = PL.to = null;
+  if (b) setPoint('from', b, { fit: false }); else $('pl-from').value = '';
+  if (a) setPoint('to', a, { fit: false }); else $('pl-to').value = '';
+};
+
+/* ---- run the planner */
+async function runPlan(silent = false) {
+  if (!PL.from || !PL.to) {
+    if (!silent) toast('Choose a start and a destination first (type a place and press Enter, or use 📍 / 🗺).', 'bad');
+    return;
+  }
+  const later = document.querySelector('input[name=when]:checked').value === 'later';
+  let depart = 'now';
+  if (later) {
+    const t = new Date(whenInput.value).getTime();
+    if (!t) { if (!silent) toast('Pick a departure time.', 'bad'); return; }
+    depart = Math.round(t / 1000);
+  }
+  const route = $('pl-route').value.trim();
+  const q = `from=${PL.from.lat},${PL.from.lon}&to=${PL.to.lat},${PL.to.lon}&depart=${depart}` + (route ? `&route=${encodeURIComponent(route)}` : '');
+  if (!silent) $('pl-results').replaceChildren(h('div', { class: 'note', text: 'Finding buses…' }));
+  let res;
+  try {
+    const r = await fetch('/api/plan?' + q);
+    if (!r.ok) {
+      const msg = (await r.json().catch(() => ({}))).detail;
+      if (!silent) $('pl-results').replaceChildren(h('div', { class: 'note warn', text: typeof msg === 'string' ? msg : 'Could not plan this trip.' }));
+      return;
+    }
+    res = await r.json();
+  } catch (_) {
+    if (!silent) $('pl-results').replaceChildren(h('div', { class: 'note warn', text: 'Network error — try again.' }));
+    return;
+  }
+  PL.results = res;
+  renderResults(res, silent);
+}
+$('pl-go').onclick = () => runPlan(false);
+
+function renderResults(res, silent) {
+  const box = $('pl-results');
+  const kids = [];
+  kids.push(h('div', { class: 'note', text: res.mode === 'now'
+    ? 'Leaving now · based on live bus positions'
+    : `Leaving ${new Date(res.depart_ts * 1000).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' })} · estimates from typical traffic at that hour` }));
+  if (res.walk_only) {
+    kids.push(h('div', { class: 'note', text: `🚶 Walking: ${fmtDur(res.walk_only.duration_s)} (${fmtKm(res.walk_only.distance_m)})`
+      + (res.walk_only.faster_than_bus ? ' — faster than the bus' : '') }));
+  }
+  for (const n of res.notes) kids.push(h('div', { class: 'note warn', text: n }));
+  for (const o of res.options) kids.push(optionCard(o, res));
+  box.replaceChildren(...kids);
+  if (!silent && res.options.length && !PL.selKey) showOption(res.options[0]);
+}
+
+function optionCard(o, res) {
+  const live = o.live && res.mode === 'now';
+  const busLine = live
+    ? h('li', { 'data-i': '🚌', class: 'live', text: `Bus ${o.route_name} arrives at the stop in ${fmtDur(o.board.walk_s + o.wait_s)}` + (o.wait_s > 30 ? ` (you'd wait ~${fmtDur(o.wait_s)})` : ' — go now') })
+    : h('li', { 'data-i': '🚌', class: 'est', text: `No live bus to catch — expect ~${fmtDur(o.wait_s)} wait (estimate)` });
+  const card = h('div', { class: 'card' + (o.key === PL.selKey ? ' sel' : ''), 'data-key': o.key },
+    h('div', { class: 'top' },
+      h('div', {}, h('span', { class: 'badge', text: o.route_name }), `→ ${o.headsign || ''}`),
+      h('div', { class: 'total' }, `${fmtDur(o.total_s)}`, h('small', { text: `arrive ${fmtClock(o.arrive_ts)}${o.estimate ? ' (est.)' : ''}` }))),
+    h('ul', { class: 'steps' },
+      h('li', { 'data-i': '🚶', text: `Walk ${fmtDur(o.board.walk_s)} (${fmtKm(o.board.walk_m)}) to ${o.board.name}` }),
+      busLine,
+      h('li', { 'data-i': '⏱', text: `Ride ${fmtDur(o.ride_s)} (${fmtDur(o.ride_low_s)}–${fmtDur(o.ride_high_s)}), ${o.stops} stops → get off at ${o.alight.name}` }),
+      h('li', { 'data-i': '🚶', text: `Walk ${fmtDur(o.alight.walk_s)} (${fmtKm(o.alight.walk_m)}) to your destination` })),
+    h('div', { class: 'btns' },
+      h('button', { text: 'Show on map', onclick: () => showOption(o) }),
+      live && h('button', { class: 'primary', text: '🔔 Track this bus', onclick: () => startTracking({
+        vid: o.vehicle_id, dest: o.alight.stop_id, destName: o.alight.name, routeName: o.route_name, headsign: o.headsign }) })));
+  if (!live && res.mode === 'now' && o.next_buses.length) {
+    card.querySelector('.steps').append(h('li', { 'data-i': '·', text: `Buses on this route: ${o.next_buses.map((b) => fmtDur(b.eta_s)).join(', ')} from the stop` }));
+  }
+  return card;
+}
+
+function showOption(o) {
+  PL.selKey = o.key;
+  for (const c of document.querySelectorAll('#pl-results .card')) c.classList.toggle('sel', c.dataset.key === o.key);
+  drawOption(o, true);
+}
+function drawOption(o, fit) {
+  if (!o) return;
+  const walkLegs = [];
+  if (PL.from) walkLegs.push(line([[PL.from.lon, PL.from.lat], [o.board.lon, o.board.lat]]));
+  if (PL.to) walkLegs.push(line([[o.alight.lon, o.alight.lat], [PL.to.lon, PL.to.lat]]));
+  setSrc('plan-walk', FC(walkLegs));
+  setSrc('plan-line', FC([line(o.shape)]));
+  setSrc('plan-stops', FC([pt(o.board.lon, o.board.lat, { kind: 'board' }), pt(o.alight.lon, o.alight.lat, { kind: 'alight' })]));
+  if (fit) fitTo([...o.shape, ...(PL.from ? [[PL.from.lon, PL.from.lat]] : []), ...(PL.to ? [[PL.to.lon, PL.to.lat]] : [])]);
+}
+// "Leave now" results go stale quickly: refresh every 20 s while the planner is open.
+setInterval(() => {
+  if (!$('planner').hidden && !$('pane-plan').hidden && PL.results && PL.results.mode === 'now') runPlan(true);
+}, 20000);
+
+/* ---------------------------------------------------------------- bus finder */
+const DIR_COLORS = ['#0b6bcb', '#d9480f'];
+async function showRoute(key) {
+  const box = $('fd-results');
+  if (!key) return;
+  const r = await fetch('/api/routes/' + encodeURIComponent(key));
+  if (!r.ok) { box.replaceChildren(h('div', { class: 'note warn', text: `No bus numbered “${key}”.` })); return; }
+  const d = await r.json();
+  const kids = [h('div', { class: 'note', text: `${d.route.short_name || d.route.route_id}: ${d.route.long_name || ''}` })];
+  const lines = [], stops = [], all = [];
+  d.directions.forEach((dir, i) => {
+    const color = DIR_COLORS[i % 2];
+    lines.push(line(dir.shape, { color }));
+    dir.shape.forEach((c) => all.push(c));
+    if (i === 0) dir.stops.forEach((s) => stops.push(pt(s.lon, s.lat, { kind: 'stop' })));
+    kids.push(h('div', { class: 'dirhead' }, h('i', { style: `background:${color}` }), `→ ${dir.headsign || 'Direction ' + (i + 1)}`, h('small', { text: `· ${dir.buses.length} bus${dir.buses.length === 1 ? '' : 'es'} running` })));
+    if (!dir.buses.length) kids.push(h('div', { class: 'note', text: 'No buses currently reporting in this direction.' }));
+    for (const b of dir.buses) {
+      kids.push(h('div', { class: 'busrow', onclick: () => map.easeTo({ center: [b.lon, b.lat], zoom: Math.max(map.getZoom(), 14) }) },
+        h('div', { class: 'grow' }, `${b.vehicle_id} · ${b.speed_kph == null ? '–' : b.speed_kph + ' km/h'}`,
+          h('small', { text: `${Math.round(b.progress * 100)}% of route${b.next_stop ? ' · next: ' + b.next_stop : ''}` })),
+        h('button', { text: 'Track', onclick: (ev) => { ev.stopPropagation(); startTracking({ vid: b.vehicle_id, routeName: d.route.short_name, headsign: dir.headsign }); } })));
+    }
+  });
+  box.replaceChildren(...kids);
+  clearPlanLayers();
+  setSrc('finder-line', FC(lines));
+  setSrc('plan-stops', FC(stops));
+  fitTo(all);
+}
+$('fd-go').onclick = () => showRoute($('fd-route').value.trim());
+$('fd-route').addEventListener('keydown', (e) => e.key === 'Enter' && showRoute($('fd-route').value.trim()));
+
+// "Which bus am I on?": nearest live bus to the rider's GPS position
+$('fd-here').onclick = async () => {
+  const box = $('fd-results');
+  try {
+    const me = await locate();
+    const near = [];
+    for (const [id, b] of buses) {
+      const dy = (b.lat - me.lat) * 111000, dx = (b.lon - me.lon) * 111000 * Math.cos(me.lat * Math.PI / 180);
+      const d = Math.hypot(dx, dy);
+      if (d <= 150) near.push({ id, b, d });
+    }
+    near.sort((a, b) => a.d - b.d);
+    map.easeTo({ center: [me.lon, me.lat], zoom: 16 });
+    if (!near.length) {
+      box.replaceChildren(h('div', { class: 'note warn', text: `No bus within 150 m of you${me.acc > 100 ? ` (your location is only accurate to ~${Math.round(me.acc)} m)` : ''}.` }));
+      return;
+    }
+    box.replaceChildren(h('div', { class: 'note', text: 'Buses next to you — pick yours:' }),
+      ...near.slice(0, 4).map(({ id, b, d }) => h('div', { class: 'busrow' },
+        h('div', { class: 'grow' }, `${id}${b.route ? ' · route ' + b.route : ''}`, h('small', { text: `${Math.round(d)} m away` })),
+        h('button', { text: "I'm on this", onclick: () => startTracking({ vid: id }) }))));
+  } catch (e) { toast(e.message, 'bad'); }
+};
+
+/* ---------------------------------------------------------------- live trip tracker */
+const TR = { vid: null, dest: null, destName: '', routeName: '', headsign: '', poll: null, tick: null, data: null,
+  fired: new Set(), lastSummary: 0, lastOk: 0, lostSince: 0, wake: null, loadedStops: false };
+
+function saveTrack() {
+  if (!TR.vid) return localStorage.removeItem('bt.track');
+  localStorage.setItem('bt.track', JSON.stringify({ vid: TR.vid, dest: TR.dest, destName: TR.destName, routeName: TR.routeName,
+    headsign: TR.headsign, interval: $('tr-int').value, notify: $('tr-notify').checked, voice: $('tr-voice').checked, follow: $('tr-follow').checked }));
+}
+
+function announce(msg, important = false) {
+  toast(msg, important ? 'important' : '');
+  if ($('tr-notify').checked && 'Notification' in window && Notification.permission === 'granted') {
+    try { new Notification('Delhi Bus Tracker', { body: msg, tag: 'bt-track', renotify: true }); } catch (_) { /* some mobile browsers need a service worker */ }
+  }
+  if (important && navigator.vibrate) navigator.vibrate([200, 100, 200]);
+  if ($('tr-voice').checked && 'speechSynthesis' in window) {
+    speechSynthesis.cancel(); speechSynthesis.speak(new SpeechSynthesisUtterance(msg));
+  }
+}
+
+async function startTracking(opts, { resume = false } = {}) {
+  stopTracking(true);
+  Object.assign(TR, { vid: opts.vid, dest: opts.dest || null, destName: opts.destName || '', routeName: opts.routeName || '',
+    headsign: opts.headsign || '', data: null, lostSince: 0, lastSummary: Date.now(), loadedStops: false });
+  TR.fired = new Set();
+  if (resume) {
+    $('tr-int').value = opts.interval ?? '60';
+    $('tr-notify').checked = !!opts.notify && 'Notification' in window && Notification.permission === 'granted';
+    $('tr-voice').checked = !!opts.voice;
+    $('tr-follow').checked = opts.follow !== false;
+  }
+  $('tracker').hidden = false;
+  $('tr-route').textContent = TR.routeName || '…';
+  $('tr-title').textContent = TR.headsign ? `→ ${TR.headsign}` : `Bus ${TR.vid}`;
+  $('tr-main').className = ''; $('tr-main').replaceChildren(h('span', { text: 'Locating your bus…' }));
+  map.setFilter('bus-sel', ['==', ['get', 'id'], TR.vid]);
+  saveTrack();
+  await loadDestOptions();
+  await pollTrack();
+  TR.poll = setInterval(pollTrack, 5000);
+  TR.tick = setInterval(tickLast, 1000);
+  acquireWake();
+  if (!resume) announce(`Tracking bus ${TR.routeName ? TR.routeName + ' ' : ''}${TR.vid}${TR.destName ? ' to ' + TR.destName : ''}.`);
+}
+
+function stopTracking(quiet = false) {
+  clearInterval(TR.poll); clearInterval(TR.tick);
+  TR.poll = TR.tick = null;
+  if (TR.wake) { TR.wake.release().catch(() => {}); TR.wake = null; }
+  const was = TR.vid;
+  TR.vid = null; saveTrack();
+  $('tracker').hidden = true;
+  if (was && !quiet) { toast('Stopped tracking.'); map.setFilter('bus-sel', ['==', ['get', 'id'], '']); }
+}
+$('tr-stop').onclick = () => stopTracking();
+
+async function loadDestOptions() {
+  const sel = $('tr-dest');
+  const r = await fetch(`/api/vehicles/${encodeURIComponent(TR.vid)}?stops=80`);
+  const opts = [h('option', { value: '', text: '— no destination —' })];
+  if (r.ok) {
+    const d = await r.json();
+    if (d.route_name && !TR.routeName) { TR.routeName = d.route_name; $('tr-route').textContent = d.route_name; }
+    if (d.headsign && !TR.headsign) { TR.headsign = d.headsign; $('tr-title').textContent = `→ ${d.headsign}`; }
+    for (const s of d.upcoming || []) opts.push(h('option', { value: s.stop_id, text: `${s.name} · ${fmtDur(s.eta_s)}` }));
+  }
+  if (TR.dest && !opts.some((o) => o.value === TR.dest)) opts.push(h('option', { value: TR.dest, text: TR.destName || TR.dest }));
+  sel.replaceChildren(...opts);
+  sel.value = TR.dest || '';
+}
+$('tr-dest').onchange = () => {
+  const o = $('tr-dest').selectedOptions[0];
+  TR.dest = $('tr-dest').value || null;
+  TR.destName = TR.dest ? o.textContent.split(' · ')[0] : '';
+  TR.fired = new Set(); saveTrack(); pollTrack();
+};
+
+async function pollTrack() {
+  if (!TR.vid) return;
+  const vid = TR.vid;
+  let r;
+  try { r = await fetch(`/api/track/${encodeURIComponent(vid)}` + (TR.dest ? `?dest=${encodeURIComponent(TR.dest)}` : '')); }
+  catch (_) { return setPill('lost', 'Offline'); }
+  if (vid !== TR.vid) return;
+  if (r.status === 404) {
+    TR.lostSince ||= Date.now();
+    const gap = (Date.now() - TR.lostSince) / 1000;
+    setPill('lost', 'No signal');
+    $('tr-main').className = 'alert';
+    $('tr-main').replaceChildren(h('span', { text: 'Lost contact with this bus' }), h('small', { text: 'It stopped reporting. Keeping an eye out…' }));
+    if (gap > 60 && !TR.fired.has('lost')) { TR.fired.add('lost'); announce('Lost contact with your bus — it has stopped reporting its position.', true); }
+    if (gap > 300) { announce('Tracking ended: the bus is no longer reporting.'); stopTracking(true); }
+    return;
+  }
+  if (!r.ok) return;
+  const d = await r.json();
+  TR.lostSince = 0; TR.fired.delete('lost');
+  TR.data = d; TR.lastOk = Date.now();
+  renderTrack(d); trackEvents(d); trackFollow(d);
+}
+
+function setPill(kind, text) {
+  const p = $('tr-pill'); p.className = 'pill' + (kind === 'live' ? '' : ' ' + kind); p.textContent = text;
+}
+
+function renderTrack(d) {
+  setPill(d.age_s > 60 ? 'stale' : 'live', d.age_s > 60 ? `Signal ${d.age_s}s old` : 'Live');
+  if (d.route_name) $('tr-route').textContent = TR.routeName = d.route_name;
+  if (d.headsign) $('tr-title').textContent = `→ ${(TR.headsign = d.headsign)}`;
+  $('tr-bar').style.width = `${Math.round((d.progress || 0) * 100)}%`;
+  const main = $('tr-main'); main.className = '';
+  const dest = d.dest;
+  if (!d.tracked) {
+    main.replaceChildren(h('span', { text: 'Position only' }), h('small', { text: 'This bus is not matched to a route, so stop times are unavailable.' }));
+  } else if (d.status === 'ended') {
+    main.className = 'ok'; main.replaceChildren(h('span', { text: 'This trip has reached its last stop' }));
+  } else if (dest && dest.status === 'arrived') {
+    main.className = 'ok'; main.replaceChildren(h('span', { text: `🔔 Get off now — ${dest.name}` }));
+  } else if (dest && dest.status === 'passed') {
+    main.className = 'alert'; main.replaceChildren(h('span', { text: `⚠️ ${dest.name} has been passed` }), h('small', { text: 'Get off at the next stop and take a bus back.' }));
+  } else if (dest && dest.status === 'not_on_route') {
+    main.className = 'alert'; main.replaceChildren(h('span', { text: "This bus doesn't call at that stop" }));
+  } else if (dest) {
+    main.replaceChildren(h('span', { text: `${dest.name} in ${fmtDur(dest.eta_s)}` }),
+      h('small', { text: `${dest.stops_away} stop${dest.stops_away === 1 ? '' : 's'} · ${fmtKm(dest.distance_m)} · range ${fmtDur(dest.eta_low_s)}–${fmtDur(dest.eta_high_s)}` }));
+  } else if (d.next_stop) {
+    main.replaceChildren(h('span', { text: `Next: ${d.next_stop.name}` }), h('small', { text: `in ${fmtDur(d.next_stop.eta_s)} — choose where you're getting off to get alerts` }));
+  }
+  $('tr-next').textContent = d.next_stop ? `Next stop: ${d.next_stop.name} in ${fmtDur(d.next_stop.eta_s)}`
+    + (d.speed_kph != null ? ` · ${d.speed_kph} km/h` : '') + (d.final_stop ? ` · ends at ${d.final_stop}` : '') : '';
+}
+
+function trackEvents(d) {
+  const dest = d.dest, fired = TR.fired, name = dest && dest.name;
+  const once = (key, msg, important) => { if (!fired.has(key)) { fired.add(key); announce(msg, important); } };
+  if (dest && dest.status === 'ahead') {
+    if (dest.stops_away <= 3) once('far', `${dest.stops_away} stop${dest.stops_away === 1 ? '' : 's'} to ${name} — about ${fmtDur(dest.eta_s)}.`);
+    if (dest.stops_away <= 1) once('next', `Your stop, ${name}, is next. Get ready to get off.`, true);
+  }
+  if (dest && dest.status === 'arrived') once('arr', `Arriving at ${name} — get off now.`, true);
+  if (dest && dest.status === 'passed') once('miss', `You may have passed ${name}. Get off at the next stop.`, true);
+  if (d.status === 'ended') { once('end', 'Your bus has reached its last stop.', true); }
+  // regular progress summary every N seconds
+  const every = +$('tr-int').value * 1000;
+  if (every && Date.now() - TR.lastSummary >= every && d.next_stop && !(dest && dest.status !== 'ahead')) {
+    TR.lastSummary = Date.now();
+    announce(`Bus ${d.route_name || ''}: next stop ${d.next_stop.name} in ${fmtDur(d.next_stop.eta_s)}`
+      + (dest && dest.status === 'ahead' ? ` · ${name} in ${fmtDur(dest.eta_s)} (${dest.stops_away} stops)` : ''));
+  }
+}
+
+function trackFollow(d) {
+  if (!$('tr-follow').checked) return;
+  const [, lat, lon] = d.vehicle;
+  map.easeTo({ center: [lon, lat], zoom: Math.max(map.getZoom(), 14.5), duration: 1500 });
+}
+map.on('dragstart', () => { if (TR.vid) $('tr-follow').checked = false; });  // user took control of the map
+
+function tickLast() {
+  if (!TR.lastOk) return;
+  $('tr-last').textContent = `updated ${Math.round((Date.now() - TR.lastOk) / 1000)}s ago`;
+}
+
+$('tr-notify').onchange = async () => {
+  const box = $('tr-notify');
+  if (box.checked) {
+    if (!('Notification' in window)) { box.checked = false; return toast('This browser does not support notifications. In-app alerts still work.', 'bad'); }
+    if (Notification.permission === 'default') await Notification.requestPermission();
+    if (Notification.permission !== 'granted') { box.checked = false; toast('Notifications are blocked in your browser settings. In-app alerts still work.', 'bad'); }
+  }
+  saveTrack();
+};
+for (const id of ['tr-int', 'tr-voice', 'tr-follow']) $(id).onchange = saveTrack;
+
+// Keep the screen awake while tracking (mobile browsers pause timers in the background).
+async function acquireWake() {
+  try { if ('wakeLock' in navigator && TR.vid) TR.wake = await navigator.wakeLock.request('screen'); } catch (_) { /* denied: fine */ }
+}
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && TR.vid) { acquireWake(); pollTrack(); } });
+
+// Resume after a page reload.
+map.on('load', () => {
+  try {
+    const saved = JSON.parse(localStorage.getItem('bt.track') || 'null');
+    if (saved && saved.vid) startTracking(saved, { resume: true });
+  } catch (_) { localStorage.removeItem('bt.track'); }
+});

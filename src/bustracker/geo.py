@@ -94,6 +94,12 @@ class Polyline:
         (la0, lo0), (la1, lo1) = self.pts[i], self.pts[i + 1]
         return la0 + t * (la1 - la0), lo0 + t * (lo1 - lo0)
 
+    def slice(self, d0: float, d1: float) -> list[tuple[float, float]]:
+        """Points of the sub-line between two distances along the line."""
+        d0, d1 = max(0.0, min(d0, d1)), min(self.length, max(d0, d1))
+        mid = [pt for pt, c in zip(self.pts, self.cum, strict=True) if d0 < c < d1]
+        return [self.point_at(d0), *mid, self.point_at(d1)]
+
     def heading_at(self, dist: float) -> float:
         a = self.point_at(dist - 15)
         b = self.point_at(dist + 15)

@@ -34,6 +34,7 @@ map.addControl(new maplibregl.NavigationControl({ showCompass: false }), 'bottom
 const buses = new Map(); // id -> {lat,lon,fromLat,fromLon,toLat,toLon,t0,dur,bearing,kph,route,ts,seen}
 let selectedBus = null, selectedStop = null, routeFilter = null, panelTimer = null, panelToken = 0;
 let mode = 'live';
+let pickHandler = null; // set by planner.js while the user is choosing a point on the map
 
 function upsert(row, snapshot) {
   const [id, lat, lon, bearing, speed, route, ts] = row;
@@ -86,6 +87,7 @@ map.on('load', () => {
   // One click handler with explicit priority (bus > route stop > stop). Per-layer handlers would
   // fire once per overlapping layer and race each other.
   map.on('click', (e) => {
+    if (pickHandler && pickHandler(e)) return;
     const hit = (layers) => map.queryRenderedFeatures(
       [[e.point.x - 6, e.point.y - 6], [e.point.x + 6, e.point.y + 6]], { layers });
     let f = hit(['bus-dot', 'bus-arrow']);
@@ -225,6 +227,9 @@ async function selectBus(id) {
     const h = el('h2'); h.appendChild(el('span', 'badge', d.route_name || d.route_id || '?'));
     h.appendChild(document.createTextNode(d.headsign ? '→ ' + d.headsign : 'Bus ' + id)); body.appendChild(h);
     body.appendChild(el('div', 'meta', `Vehicle ${id}` + (d.tracked ? ` · ${Math.round(d.progress * 100)}% of trip` : '')));
+    const ride = el('button', 'primary wide', "🚌 I'm on this bus — track it");
+    ride.onclick = () => startTracking({ vid: id, routeName: d.route_name, headsign: d.headsign });
+    body.appendChild(ride);
     if (!d.tracked) { body.appendChild(el('div', 'empty', 'No trip match – arrival predictions unavailable.')); $('panel-body').replaceChildren(body); return; }
     const tb = el('table');
     for (const s of d.upcoming) {

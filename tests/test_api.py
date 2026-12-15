@@ -91,3 +91,43 @@ def test_websocket_end_to_end(client):
             if {"d", "pong"} <= seen:
                 break
         assert {"d", "pong"} <= seen
+
+
+def _two_stops_on_one_bus(client):
+    vid = client.get("/api/vehicles").json()["vehicles"][0][0]
+    up = client.get(f"/api/vehicles/{vid}").json()["upcoming"]
+    return vid, up[2], up[min(9, len(up) - 1)]
+
+
+def test_plan_endpoint_now_and_later(client):
+    _, a, b = _two_stops_on_one_bus(client)
+    q = f"from={a['lat']},{a['lon']}&to={b['lat']},{b['lon']}"
+    now = client.get(f"/api/plan?{q}").json()
+    assert now["mode"] == "now" and now["options"]
+    later = client.get(f"/api/plan?{q}&depart={int(time.time()) + 7200}").json()
+    assert later["mode"] == "later" and later["options"]
+    assert client.get(f"/api/plan?{q}&route=999").json()["notes"]
+
+
+def test_plan_endpoint_validates_input(client):
+    ok = "from=28.6,77.2&to=28.61,77.21"
+    assert client.get("/api/plan?from=x&to=1,2").status_code == 400
+    assert client.get("/api/plan?from=10,10&to=28.6,77.2").status_code == 400  # outside Delhi NCR
+    assert client.get(f"/api/plan?{ok}&depart=abc").status_code == 400
+    assert client.get(f"/api/plan?{ok}&depart={int(time.time()) + 10 * 86400}").status_code == 400
+    assert client.get(f"/api/plan?{ok}&depart={int(time.time()) - 86400}").status_code == 400
+    assert client.get("/api/plan?to=28.6,77.2").status_code == 422
+
+
+def test_stop_search_route_lookup_and_track(client):
+    assert client.get("/api/stops/search?q=a").status_code == 422  # too short
+    hits = client.get("/api/stops/search?q=%231").json()["stops"]
+    assert hits and all("#1" in h["name"] for h in hits)
+    assert client.get("/api/stops/search?q=100%25_'--").status_code == 200  # odd input is just text
+    assert client.get("/api/routes/101").json()["route"]["short_name"] == "101"
+    assert client.get("/api/routes/R101").status_code == 200
+    assert client.get("/api/routes/zzz").status_code == 404
+    vid, _, b = _two_stops_on_one_bus(client)
+    t = client.get(f"/api/track/{vid}?dest={b['stop_id']}").json()
+    assert t["tracked"] and t["dest"]["stop_id"] == b["stop_id"]
+    assert client.get("/api/track/NOPE").status_code == 404

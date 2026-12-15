@@ -29,6 +29,25 @@ agency (a GTFS zip + a stream of positions), so every component is exercised end
  Static GTFS ─load once─► SQLite (patterns, stop distances along shape)        /metrics ─► Prometheus
 ```
 
+## Features for riders
+* **Trip planner** – enter a start and destination (type a place or stop and press Enter, use 📍 *my location*, pick on the
+  map, or drag the pins) and choose **Leave now** or **Leave at** a time in the next 48 h. You get door-to-door options:
+  walk → wait → ride → walk, with arrival time and a ride-time range. *Leave now* uses the buses actually approaching the
+  stop (and only the ones you can reach after walking there); a future time uses the historical pace for that hour and a
+  headway-based wait, and is labelled as an estimate. Optionally restrict to one **bus number**.
+* **Find a bus** – type a bus number to see both directions on the map and every live bus on it; **📍 Which bus am I
+  on?** finds the bus nearest your GPS position.
+* **Live trip tracking** – tap *Track this bus* (from the planner, the finder, or any bus on the map: *I'm on this bus*).
+  Choose where you're getting off and the tracker shows a countdown, stops remaining and progress, follows the bus on the
+  map, and keeps you informed: a **progress update every 30 s / 1 / 2 / 5 min** (or off) plus alerts at *3 stops to go*,
+  *your stop is next*, *get off now*, *you may have passed it*, and *lost contact with the bus*. Alerts appear in-app and,
+  if you allow them, as **browser notifications**, optional **voice**, and vibration. Tracking resumes after a reload.
+  The screen is kept awake while tracking where the browser supports it.
+
+> **Background limits (honest):** updates are produced by the open page. Phones may throttle or suspend a page that is in
+> the background or locked; the wake-lock helps, but true background push (service worker + a push server) is not built
+> yet — see Roadmap. Geolocation needs HTTPS (fine on a deployed site, and on `localhost`).
+
 ## Quick start
 
 ```bash
@@ -153,6 +172,10 @@ small machine, so this is conservative for the server but not a substitute for t
 | `GET /api/vehicles/{id}` | route, headsign, trip progress, next stops with ETA ± range, shape |
 | `GET /api/stops?bbox=w,s,e,n` | stops in a viewport |
 | `GET /api/stops/{id}/arrivals` | approaching buses sorted by ETA |
+| `GET /api/plan?from=lat,lon&to=lat,lon&depart=now\|<unix>&route=101` | door-to-door options (direct buses): walk/wait/ride/walk, arrival time, shape |
+| `GET /api/track/{vehicle_id}?dest=STOP_ID` | rider's view of one bus: next stop, destination ETA/stops away/status, progress |
+| `GET /api/routes/{id or number}` | both directions of a bus number: shape, stops, live buses |
+| `GET /api/stops/search?q=` | stop-name search |
 | `GET /api/routes`, `/api/stats` | routes; feed age, model size, live ETA accuracy |
 | `WS /ws` | `{"op":"sub","bbox":[w,s,e,n],"routes":["R101"]}` → `{"t":"s",…}` snapshot, then `{"t":"d","v":[rows],"r":[removed ids]}` deltas; `{"op":"ping"}` → `{"t":"pong"}` |
 
@@ -162,15 +185,22 @@ Redis, limits, CORS, geo bounding box).
 
 ## Development
 ```bash
-make test        # 52 tests: geometry, GTFS-rt parsing, loader, ETA maths, pipeline, hub, API+WebSocket, Redis bus
+make test        # 64 tests: geometry, GTFS-rt parsing, loader, ETA maths, pipeline, planner/tracker, hub, API+WebSocket, Redis bus
 make lint
 make backtest    # ETA vs baseline
 make loadtest    # needs a running server
+node scripts/e2e_ui.js   # headless-browser test of planner + tracker (needs `playwright`; tiles/geocoder stubbed)
 ```
 Layout: `src/bustracker/{feed,bus,pipeline,state,geo,hub,eta,gtfs_static,simulator,app,cli}.py`,
 UI in `src/bustracker/static/`.
 
 ## Known limitations / roadmap
+* **Planner is direct-routes only** (no transfers) and walking is straight-line × a detour factor, not a pedestrian router.
+  Place search uses OpenStreetMap's public Nominatim from the browser (usage policy: light use, Enter-to-search); use your
+  own geocoder for production traffic.
+* **Background alerts:** real push notifications when the page is closed need a service worker + push server.
+* Future-time "wait" is an estimate from headway, since there are no live buses for the future; with a real feed, blend in
+  the static `stop_times.txt` schedule.
 * **No real-data accuracy figure yet.** Next step: record a week of the live feed and replay it through the
   backtest harness; re-tune K and the live constants on real traffic.
 * ETA segments are keyed per route-shape. Keying bins by **H3 cell + heading** would let different routes sharing a

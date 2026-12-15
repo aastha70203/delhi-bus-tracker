@@ -281,3 +281,114 @@ class Pipeline:
             shape=[[round(lo, 5), round(la, 5)] for la, lo in pattern.line.pts],
         )
         return detail
+
+    # ------------------------------------------------------------------ rider-facing views
+    def track(self, vid: str, dest_stop_id: str | None = None, now: float | None = None) -> dict | None:
+        """Everything a rider on this bus needs: next stop, their stop, progress, status."""
+        v = self.store.vehicles.get(vid)
+        if v is None:
+            return None
+        now = time.time() if now is None else now
+        out: dict = {
+            "vehicle": v.to_wire(),
+            "route_id": v.route_id,
+            "age_s": round(max(0.0, now - v.ts)),
+            "speed_kph": None if v.speed is None else round(v.speed * 3.6),
+            "tracked": False,
+        }
+        tr = self.tracks.get(vid)
+        pattern = self.static.pattern(tr.pattern_id) if tr and self.static else None
+        if tr is None or pattern is None:
+            return out
+        route = self.static.route(pattern.route_id) or {}
+        out.update(
+            tracked=True,
+            route_name=route.get("short_name") or pattern.route_id,
+            headsign=pattern.headsign,
+            progress=round(tr.dist / pattern.line.length, 3) if pattern.line.length else 0.0,
+            final_stop=pattern.stops[-1].name,
+        )
+        nxt = next((s for s in pattern.stops if s.dist > tr.dist + 1), None)
+        if nxt is None:
+            out["status"] = "ended"
+            return out
+        p = self._predict_stop(tr, pattern, nxt.dist, now)
+        out["next_stop"] = {
+            "stop_id": nxt.stop_id,
+            "name": nxt.name,
+            "eta_s": round(p.eta_s),
+            "distance_m": round(nxt.dist - tr.dist),
+        }
+        out["status"] = "running"
+        if dest_stop_id:
+            cands = [s for s in pattern.stops if s.stop_id == dest_stop_id]
+            if not cands:
+                out["dest"] = {"stop_id": dest_stop_id, "status": "not_on_route"}
+                return out
+            # prefer the first occurrence the bus hasn't passed yet (loop routes call twice)
+            dest = next((s for s in cands if s.dist >= tr.dist - 30), cands[-1])
+            gap = dest.dist - tr.dist
+            if gap <= 40:
+                status = "arrived" if gap >= -60 else "passed"
+            else:
+                status = "ahead"
+            d: dict = {
+                "stop_id": dest.stop_id,
+                "name": dest.name,
+                "lat": dest.lat,
+                "lon": dest.lon,
+                "status": status,
+                "distance_m": round(max(gap, 0)),
+            }
+            if status == "ahead":
+                pd = self._predict_stop(tr, pattern, dest.dist, now)
+                d.update(
+                    eta_s=round(pd.eta_s),
+                    eta_low_s=round(pd.low),
+                    eta_high_s=round(pd.high),
+                    stops_away=sum(1 for s in pattern.stops if tr.dist < s.dist <= dest.dist),
+                )
+            out["dest"] = d
+        return out
+
+    def route_detail(self, route_id: str, now: float | None = None) -> dict | None:
+        """A bus number's directions: shape, stops and the live buses on each."""
+        if not self.static:
+            return None
+        route = self.static.route(route_id)
+        if route is None:
+            return None
+        now = time.time() if now is None else now
+        dirs = []
+        for pid in self.static.patterns_for_route(route_id):
+            pat = self.static.pattern(pid)
+            if pat is None:
+                continue
+            buses = []
+            for vid in self.by_pattern.get(pid, ()):
+                v, tr = self.store.vehicles.get(vid), self.tracks[vid]
+                if v is None:
+                    continue
+                nxt = next((s for s in pat.stops if s.dist > tr.dist + 1), None)
+                buses.append(
+                    {
+                        "vehicle_id": vid,
+                        "lat": v.lat,
+                        "lon": v.lon,
+                        "speed_kph": None if v.speed is None else round(v.speed * 3.6),
+                        "progress": round(tr.dist / pat.line.length, 3) if pat.line.length else 0.0,
+                        "next_stop": nxt.name if nxt else None,
+                    }
+                )
+            buses.sort(key=lambda b: -b["progress"])
+            dirs.append(
+                {
+                    "pattern_id": pid,
+                    "headsign": pat.headsign,
+                    "length_m": round(pat.line.length),
+                    "shape": [[round(lo, 5), round(la, 5)] for la, lo in pat.line.pts],
+                    "stops": [{"stop_id": s.stop_id, "name": s.name, "lat": s.lat, "lon": s.lon} for s in pat.stops],
+                    "buses": buses,
+                }
+            )
+        return {"route": route, "directions": dirs}

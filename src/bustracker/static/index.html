@@ -20,6 +20,7 @@
       </div>
     </div>
     <div class="controls">
+      <button id="btn-plan" class="primary" aria-expanded="false">🧭 Plan trip</button>
       <input id="route" list="routes" placeholder="Filter by route…" autocomplete="off" aria-label="Filter by route">
       <datalist id="routes"></datalist>
     </div>
@@ -31,6 +32,64 @@
   </header>
 
   <div id="sim-banner" hidden>Simulated fleet &mdash; no OTD API key configured. Positions are synthetic.</div>
+
+  <aside id="planner" hidden aria-label="Trip planner and bus finder">
+    <button class="x" id="pl-close" aria-label="Close planner">×</button>
+    <div class="tabs" role="tablist">
+      <button role="tab" id="tab-plan" class="on" data-tab="plan">Plan a trip</button>
+      <button role="tab" id="tab-find" data-tab="find">Find a bus</button>
+    </div>
+
+    <section id="pane-plan">
+      <div class="field"><label for="pl-from">From</label>
+        <div class="row"><input id="pl-from" placeholder="Place or stop — press Enter" autocomplete="off">
+          <button id="pl-from-gps" title="Use my location" aria-label="Use my location">📍</button>
+          <button id="pl-from-map" title="Pick on map" aria-label="Pick start on map">🗺</button></div>
+        <ul class="suggest" id="pl-from-sug" hidden></ul></div>
+      <button id="pl-swap" class="swap" title="Swap" aria-label="Swap start and destination">⇅</button>
+      <div class="field"><label for="pl-to">To</label>
+        <div class="row"><input id="pl-to" placeholder="Place or stop — press Enter" autocomplete="off">
+          <button id="pl-to-map" title="Pick on map" aria-label="Pick destination on map">🗺</button></div>
+        <ul class="suggest" id="pl-to-sug" hidden></ul></div>
+      <div class="field"><label>When</label>
+        <div class="row when">
+          <label class="radio"><input type="radio" name="when" value="now" checked> Leave now</label>
+          <label class="radio"><input type="radio" name="when" value="later"> Leave at</label>
+          <input type="datetime-local" id="pl-when" disabled aria-label="Departure time (your device time)"></div></div>
+      <div class="field"><label for="pl-route">Bus number <small>(optional — only show this bus)</small></label>
+        <input id="pl-route" list="routes" placeholder="e.g. 101" autocomplete="off"></div>
+      <button id="pl-go" class="primary wide">Find buses</button>
+      <div id="pl-results" aria-live="polite"></div>
+      <p class="fine">Direct buses only, no transfers. Walking times are estimates. Places by OpenStreetMap Nominatim.</p>
+    </section>
+
+    <section id="pane-find" hidden>
+      <div class="field"><label for="fd-route">Bus number</label>
+        <div class="row"><input id="fd-route" list="routes" placeholder="e.g. 101" autocomplete="off">
+          <button id="fd-go" class="primary">Show</button></div></div>
+      <button id="fd-here" class="wide">📍 Which bus am I on?</button>
+      <div id="fd-results" aria-live="polite"></div>
+    </section>
+  </aside>
+
+  <section id="tracker" hidden aria-label="Live trip tracker" aria-live="polite">
+    <div class="tr-head"><span class="badge" id="tr-route"></span><b id="tr-title"></b>
+      <span class="pill" id="tr-pill">Live</span><button id="tr-stop">Stop</button></div>
+    <label class="tr-dest">Get off at
+      <select id="tr-dest"></select></label>
+    <div id="tr-main"></div>
+    <div class="bar" aria-hidden="true"><i id="tr-bar"></i></div>
+    <div id="tr-next"></div>
+    <div class="tr-foot">
+      <label>Updates <select id="tr-int"><option value="0">off</option><option value="30">30 s</option>
+        <option value="60" selected>1 min</option><option value="120">2 min</option><option value="300">5 min</option></select></label>
+      <label><input type="checkbox" id="tr-notify"> 🔔 Alerts</label>
+      <label><input type="checkbox" id="tr-voice"> 🔊 Voice</label>
+      <label><input type="checkbox" id="tr-follow" checked> 🎯 Follow</label>
+      <span id="tr-last"></span>
+    </div>
+  </section>
+  <div id="toasts" role="status"></div>
 
   <aside id="panel" hidden aria-live="polite">
     <button id="close" aria-label="Close panel">×</button>
@@ -46,5 +105,6 @@
 
   <script src="/static/vendor/maplibre-gl.js"></script>
   <script src="/static/app.js"></script>
+  <script src="/static/planner.js"></script>
 </body>
 </html>

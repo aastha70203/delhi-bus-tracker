@@ -16,6 +16,7 @@ import csv
 import hashlib
 import io
 import logging
+import math
 import os
 import sqlite3
 import zipfile
@@ -24,7 +25,7 @@ from collections import OrderedDict
 from dataclasses import dataclass
 from pathlib import Path
 
-from .geo import Polyline
+from .geo import Polyline, haversine_m
 
 log = logging.getLogger(__name__)
 
@@ -268,3 +269,35 @@ class StaticData:
     def route(self, route_id: str) -> dict | None:
         r = self.con.execute("SELECT * FROM routes WHERE route_id=?", (route_id,)).fetchone()
         return dict(r) if r else None
+
+    # ------------------------------------------------------------------ search helpers
+    def search_stops(self, q: str, limit: int = 8) -> list[dict]:
+        like = "%" + q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+        rows = self.con.execute(
+            "SELECT * FROM stops WHERE name LIKE ? ESCAPE '\\' OR stop_id = ? ORDER BY length(name) LIMIT ?",
+            (like, q, limit),
+        )
+        return [dict(r) for r in rows]
+
+    def stops_near(self, lat: float, lon: float, radius_m: float, limit: int = 15) -> list[tuple[dict, float]]:
+        """[(stop, straight_line_distance_m)] within radius, nearest first."""
+        dlat = radius_m / 111_000.0
+        dlon = radius_m / (111_000.0 * max(0.2, math.cos(math.radians(lat))))
+        out = []
+        for st in self.stops_in_bbox(lon - dlon, lat - dlat, lon + dlon, lat + dlat, limit=2000):
+            d = haversine_m(lat, lon, st["lat"], st["lon"])
+            if d <= radius_m:
+                out.append((st, d))
+        out.sort(key=lambda x: x[1])
+        return out[:limit]
+
+    def find_route(self, key: str) -> dict | None:
+        """Look a route up by id ("R101") or by the number riders know ("101")."""
+        r = self.con.execute(
+            "SELECT * FROM routes WHERE route_id = ? OR lower(short_name) = lower(?) LIMIT 1", (key, key)
+        ).fetchone()
+        return dict(r) if r else None
+
+    def patterns_for_route(self, route_id: str) -> list[int]:
+        rows = self.con.execute("SELECT pattern_id FROM patterns WHERE route_id=? ORDER BY pattern_id", (route_id,))
+        return [r[0] for r in rows]
