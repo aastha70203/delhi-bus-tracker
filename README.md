@@ -205,7 +205,7 @@ small machine, so this is conservative for the server but not a substitute for t
 | `GET /api/vehicles/{id}` | route, headsign, trip progress, next stops with ETA ± range, shape |
 | `GET /api/stops?bbox=w,s,e,n` | stops in a viewport |
 | `GET /api/stops/{id}/arrivals` | approaching buses sorted by ETA |
-| `GET /api/plan?from=lat,lon&to=lat,lon&depart=now\|<unix>&route=101` | door-to-door options (direct buses): walk/wait/ride/walk, arrival time, shape |
+| `GET /api/plan?from=lat,lon&to=lat,lon&depart=now\|<unix>&route=101` | door-to-door options (direct buses; one-change journeys when there is no direct bus): walk/wait/ride/walk, arrival time, shape |
 | `GET /api/track/{vehicle_id}?dest=STOP_ID` | rider's view of one bus: next stop, destination ETA/stops away/status, progress |
 | `GET /api/routes/{id or number}` | both directions of a bus number: shape, stops, live buses |
 | `GET /api/stops/search?q=` | stop-name search |
@@ -228,7 +228,7 @@ Layout: `src/bustracker/{feed,bus,pipeline,state,geo,hub,eta,gtfs_static,simulat
 UI in `src/bustracker/static/`.
 
 ## Known limitations / roadmap
-* **Planner is direct-routes only** (no transfers) and walking is straight-line × a detour factor, not a pedestrian router.
+* **Planner handles at most one change of bus** (shown only when no direct bus exists) and walking is straight-line × a detour factor, not a pedestrian router.
   From/To accept **bus stops only** (search by name, stops near the map centre, stops nearest to you, or a map click that
   snaps to the nearest stop), so every trip starts and ends at a real stop. Arbitrary addresses are not supported.
 * **Background alerts:** real push notifications when the page is closed need a service worker + push server.

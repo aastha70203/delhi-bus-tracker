@@ -277,3 +277,8 @@ td .sn{display:block;color:var(--muted);font-size:12px}
   #topbar{padding:6px 12px}#planner{top:calc(64px + var(--safe-t))}
   .stats b{font-size:16px}
 }
+
+/* journeys with a change of bus */
+.steps li.chg{color:var(--accent);font-weight:600}
+.card .top small.chg{color:var(--accent);font-weight:600;white-space:nowrap}
+.card .top .badge+ .badge{margin-left:0}

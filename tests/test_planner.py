@@ -124,3 +124,37 @@ def test_route_detail_lists_both_directions_with_live_buses(static, live):
     assert d["route"]["short_name"] == "101" and len(d["directions"]) == 2
     assert all(x["shape"] and x["stops"] for x in d["directions"])
     assert p.route_detail("R999") is None
+
+
+def _find_transfer_trip(static, p, ts):
+    stops = static.all_stops()
+    for a in stops[::7]:
+        for b in stops[3::7]:
+            res = plan(p, (a[2], a[3]), (b[2], b[3]), None, now=ts)
+            if res["options"] and res["options"][0]["transfers"] == 1:
+                return res
+    return None
+
+
+def test_one_change_journey_offered_when_no_direct_bus(static, live):
+    p, ts = live
+    res = _find_transfer_trip(static, p, ts)
+    assert res is not None, "sim network should contain pairs reachable only with a change"
+    assert any("one change" in n for n in res["notes"])
+    o = res["options"][0]
+    l1, l2 = o["legs"]
+    assert l1["route_id"] != l2["route_id"]
+    assert l1["alight"]["name"] == o["transfer"]["name"] and l2["board"]["name"] == o["transfer"]["to_name"]
+    walk = l1["board"]["walk_s"] + l2["board"]["walk_s"] + l2["alight"]["walk_s"]
+    assert o["total_s"] == pytest.approx(walk + l1["wait_s"] + l1["ride_s"] + l2["wait_s"] + l2["ride_s"], abs=4)
+    assert l2["board_ts"] >= l1["board_ts"] + l1["ride_s"] - 2  # cannot board bus 2 before bus 1 arrives
+    assert o["arrive_ts"] == pytest.approx(ts + o["total_s"], abs=2)
+    assert o["board"] == l1["board"] and o["alight"] == l2["alight"]
+    assert o["shape"] == l1["shape"] + l2["shape"]
+
+
+def test_direct_options_are_marked_and_suppress_transfers(static, live):
+    p, ts = live
+    _, o, d = trip_ends(static, p)
+    res = plan(p, o, d, None, now=ts)
+    assert res["options"] and all(x["transfers"] == 0 for x in res["options"])

@@ -12,8 +12,11 @@ in the right order, and estimates:
   headway = full-trip time / buses currently serving the pattern. Such options are flagged
   as estimates.
 
-Limitations (by design, for v1): direct routes only (no transfers); walking uses a
-straight-line distance with a street-detour factor, not a pedestrian router.
+When no direct bus exists, journeys with ONE change (bus A, walk or stay at the transfer
+stop, bus B) are searched; the second bus's wait is timed from when the first one arrives.
+
+Limitations (by design): at most one transfer; walking uses a straight-line distance with a
+street-detour factor, not a pedestrian router.
 """
 
 from __future__ import annotations
@@ -28,6 +31,10 @@ DETOUR_FACTOR = 1.3  # straight line -> street distance
 WALK_RADIUS_M = 900.0
 MAX_STOPS_EACH_END = 15
 MAX_OPTIONS = 6
+MAX_TRANSFER_OPTIONS = 4
+MAX_PATTERNS_PER_END = 80  # cap on candidate buses per end when searching transfers
+TRANSFER_WALK_M = 250.0  # max straight-line walk between the two buses' stops
+TRANSFER_CELL = 0.003  # grid cell (deg, ~330 m) used to find nearby stops
 DEFAULT_HEADWAY_S = 20 * 60
 NOW_WINDOW_S = 120  # a departure this close counts as "now"
 MAX_HORIZON_S = 48 * 3600
@@ -64,6 +71,154 @@ def headway_s(pipe: Pipeline, pattern_id: int, now: float) -> tuple[float, bool]
         return DEFAULT_HEADWAY_S, False
     cycle = pipe.model.predict(pattern.shape_key, 0.0, pattern.line.length, now).eta_s
     return max(120.0, cycle / n), True
+
+
+def _leg_timing(pipe: Pipeline, pid: int, pattern, o_dist: float, d_dist: float,
+                ready_ts: float, depart: float, now: float, live_mode: bool) -> dict:
+    """Wait + ride for one bus leg boarding at `o_dist` once the rider is at the stop at `ready_ts`."""
+    vehicle_id, next_buses = None, []
+    if live_mode:
+        for vid in pipe.by_pattern.get(pid, ()):
+            tr = pipe.tracks[vid]
+            if tr.dist > o_dist - 20:
+                continue  # already passed the boarding stop
+            eta = pipe._predict_stop(tr, pattern, o_dist, now).eta_s
+            next_buses.append((eta, vid))
+        next_buses.sort()
+        catchable = [(e, v) for e, v in next_buses if now + e >= ready_ts - 20]
+        if catchable:
+            eta, vehicle_id = catchable[0]
+            wait_s, estimate = max(0.0, now + eta - ready_ts), False
+        else:
+            wait_s, estimate = headway_s(pipe, pid, now)[0] / 2, True
+    else:
+        wait_s, estimate = headway_s(pipe, pid, depart)[0] / 2, True
+    board_ts = ready_ts + wait_s
+    ride = pipe.model.predict(pattern.shape_key, o_dist, d_dist, board_ts)
+    return {"wait_s": wait_s, "estimate": estimate, "vehicle_id": vehicle_id, "next_buses": next_buses,
+            "board_ts": board_ts, "ride": ride}
+
+
+def _leg_json(static, pattern, pid: int, t: dict, board: dict, alight: dict, o_dist: float, d_dist: float) -> dict:
+    route_row = static.route(pattern.route_id) or {}
+    return {
+        "route_id": pattern.route_id,
+        "route_name": route_row.get("short_name") or pattern.route_id,
+        "headsign": pattern.headsign,
+        "pattern_id": pid,
+        "live": t["vehicle_id"] is not None,
+        "estimate": t["estimate"],
+        "vehicle_id": t["vehicle_id"],
+        "next_buses": [{"vehicle_id": v, "eta_s": round(e)} for e, v in t["next_buses"][:3]],
+        "board": board,
+        "alight": alight,
+        "wait_s": round(t["wait_s"]),
+        "ride_s": round(t["ride"].eta_s),
+        "ride_low_s": round(t["ride"].low),
+        "ride_high_s": round(t["ride"].high),
+        "stops": sum(1 for s in pattern.stops if o_dist < s.dist <= d_dist),
+        "board_ts": int(t["board_ts"]),
+        "shape": [[round(lo, 5), round(la, 5)] for la, lo in pattern.line.slice(o_dist, d_dist)],
+    }
+
+
+def _transfer_candidates(static, o_spots: dict[int, list[Spot]], d_spots: dict[int, list[Spot]]) -> list[tuple]:
+    """Cheap scan for (bus A, bus B) pairs that share (or nearly share) a stop.
+
+    Returns [(score, pidA, o, xa_stop, pidB, xb_stop, d, walk_m)] best-first, one per route pair."""
+    def top(spots: dict[int, list[Spot]]) -> list[int]:
+        ranked = sorted(spots, key=lambda p: min(sp.walk_m for sp in spots[p]))
+        return ranked[:MAX_PATTERNS_PER_END]
+
+    # grid index of every stop on the candidate "second" buses
+    grid: dict[tuple[int, int], list[tuple[int, object]]] = {}
+    pats_b = {}
+    for pid in top(d_spots):
+        pat = static.pattern(pid)
+        if pat is None:
+            continue
+        pats_b[pid] = pat
+        last_d = max(sp.dist for sp in d_spots[pid])
+        for st in pat.stops:
+            if st.dist >= last_d:
+                break
+            grid.setdefault((round(st.lat / TRANSFER_CELL), round(st.lon / TRANSFER_CELL)), []).append((pid, st))
+
+    best: dict[tuple[str, str], tuple] = {}
+    for pa in top(o_spots):
+        pat_a = static.pattern(pa)
+        if pat_a is None:
+            continue
+        for o in o_spots[pa]:
+            for xa in pat_a.stops:
+                if xa.dist <= o.dist + 300:
+                    continue
+                cx, cy = round(xa.lat / TRANSFER_CELL), round(xa.lon / TRANSFER_CELL)
+                for dx in (-1, 0, 1):
+                    for dy in (-1, 0, 1):
+                        for pb, xb in grid.get((cx + dx, cy + dy), ()):
+                            pat_b = pats_b[pb]
+                            if pat_b.route_id == pat_a.route_id:
+                                continue
+                            tw = 0.0 if xa.stop_id == xb.stop_id else haversine_m(xa.lat, xa.lon, xb.lat, xb.lon)
+                            if tw > TRANSFER_WALK_M:
+                                continue
+                            for d in d_spots[pb]:
+                                if d.dist <= xb.dist + 300:
+                                    continue
+                                score = (_walk_s(o.walk_m) + (xa.dist - o.dist) / 6.0 + _walk_s(tw) + 420.0
+                                         + (d.dist - xb.dist) / 6.0 + _walk_s(d.walk_m))
+                                key = (pat_a.route_id, pat_b.route_id)
+                                if key not in best or score < best[key][0]:
+                                    best[key] = (score, pa, o, xa, pb, xb, d, tw)
+    return sorted(best.values(), key=lambda c: c[0])
+
+
+def _transfer_options(pipe: Pipeline, static, o_spots, d_spots, stops_by_id: dict,
+                      depart: float, now: float, live_mode: bool) -> list[dict]:
+    out = []
+    for _, pa, o, xa, pb, xb, d, tw in _transfer_candidates(static, o_spots, d_spots)[:10]:
+        pat_a, pat_b = static.pattern(pa), static.pattern(pb)
+        walk_o_s, walk_d_s, walk_x_s = _walk_s(o.walk_m), _walk_s(d.walk_m), _walk_s(tw)
+        t1 = _leg_timing(pipe, pa, pat_a, o.dist, xa.dist, depart + walk_o_s, depart, now, live_mode)
+        arrive_x = t1["board_ts"] + t1["ride"].eta_s
+        t2 = _leg_timing(pipe, pb, pat_b, xb.dist, d.dist, arrive_x + walk_x_s, depart, now, live_mode)
+        total_s = (t2["board_ts"] + t2["ride"].eta_s + walk_d_s) - depart
+        xa_json = {"stop_id": xa.stop_id, "name": xa.name, "lat": xa.lat, "lon": xa.lon, "walk_m": 0, "walk_s": 0}
+        xb_json = {"stop_id": xb.stop_id, "name": xb.name, "lat": xb.lat, "lon": xb.lon,
+                   "walk_m": round(tw * DETOUR_FACTOR), "walk_s": round(walk_x_s)}
+        leg1 = _leg_json(static, pat_a, pa, t1, _stop_json(stops_by_id[o.stop_id], o.walk_m), xa_json, o.dist, xa.dist)
+        leg2 = _leg_json(static, pat_b, pb, t2, xb_json, _stop_json(stops_by_id[d.stop_id], d.walk_m), xb.dist, d.dist)
+        out.append(
+            {
+                "key": f"{pa}:{o.stop_id}:{xa.stop_id}>{pb}:{xb.stop_id}:{d.stop_id}",
+                "transfers": 1,
+                "legs": [leg1, leg2],
+                "route_name": f"{leg1['route_name']} + {leg2['route_name']}",
+                "route_id": f"{leg1['route_id']}+{leg2['route_id']}",
+                "headsign": leg2["headsign"],
+                "live": leg1["live"],
+                "estimate": leg1["estimate"] or leg2["estimate"],
+                "vehicle_id": leg1["vehicle_id"],
+                "next_buses": leg1["next_buses"],
+                "board": leg1["board"],
+                "alight": leg2["alight"],
+                "transfer": {"name": xa.name, "walk_s": round(walk_x_s), "walk_m": round(tw * DETOUR_FACTOR),
+                             "to_name": xb.name, "same_stop": xa.stop_id == xb.stop_id},
+                "wait_s": leg1["wait_s"],
+                "wait2_s": leg2["wait_s"],
+                "ride_s": leg1["ride_s"] + leg2["ride_s"],
+                "ride_low_s": leg1["ride_low_s"] + leg2["ride_low_s"],
+                "ride_high_s": leg1["ride_high_s"] + leg2["ride_high_s"],
+                "stops": leg1["stops"] + leg2["stops"],
+                "total_s": round(total_s),
+                "board_ts": leg1["board_ts"],
+                "arrive_ts": int(depart + total_s),
+                "shape": leg1["shape"] + leg2["shape"],
+            }
+        )
+    out.sort(key=lambda x: (x["arrive_ts"], not x["live"]))
+    return out[:MAX_TRANSFER_OPTIONS]
 
 
 def plan(
@@ -138,36 +293,16 @@ def plan(
         _, o, d = best
         walk_o_s, walk_d_s = _walk_s(o.walk_m), _walk_s(d.walk_m)
         ready_ts = depart + walk_o_s  # when the rider is standing at the stop
-
-        vehicle_id, next_buses = None, []
-        if live_mode:
-            for vid in pipe.by_pattern.get(pid, ()):
-                tr = pipe.tracks[vid]
-                if tr.dist > o.dist - 20:
-                    continue  # already passed the boarding stop
-                eta = pipe._predict_stop(tr, pattern, o.dist, now).eta_s
-                next_buses.append((eta, vid))
-            next_buses.sort()
-            catchable = [(e, v) for e, v in next_buses if now + e >= ready_ts - 20]
-            if catchable:
-                eta, vehicle_id = catchable[0]
-                wait_s = max(0.0, now + eta - ready_ts)
-                estimate = False
-            else:
-                hw, _ = headway_s(pipe, pid, now)
-                wait_s, estimate = hw / 2, True
-        else:
-            hw, _ = headway_s(pipe, pid, depart)
-            wait_s, estimate = hw / 2, True
-
-        board_ts = ready_ts + wait_s
-        ride = pipe.model.predict(pattern.shape_key, o.dist, d.dist, board_ts)
+        t = _leg_timing(pipe, pid, pattern, o.dist, d.dist, ready_ts, depart, now, live_mode)
+        wait_s, estimate, vehicle_id = t["wait_s"], t["estimate"], t["vehicle_id"]
+        next_buses, board_ts, ride = t["next_buses"], t["board_ts"], t["ride"]
         total_s = walk_o_s + wait_s + ride.eta_s + walk_d_s
         route_row = static.route(pattern.route_id) or {}
         n_stops = sum(1 for s in pattern.stops if o.dist < s.dist <= d.dist)
         options.append(
             {
                 "key": f"{pid}:{o.stop_id}:{d.stop_id}",
+                "transfers": 0,
                 "route_id": pattern.route_id,
                 "route_name": route_row.get("short_name") or pattern.route_id,
                 "headsign": pattern.headsign,
@@ -199,8 +334,13 @@ def plan(
         out["options"].append(opt)
         if len(out["options"]) >= MAX_OPTIONS:
             break
+    if not out["options"] and not route_id and o_spots and d_spots:
+        out["options"] = _transfer_options(pipe, static, o_spots, d_spots, stops_by_id, depart, now, live_mode)
+        if out["options"]:
+            out["notes"].append("No direct bus between these stops — showing options with one change.")
     if not out["options"] and not out["notes"]:
-        out["notes"].append("No direct bus found between these places. Try a spot closer to a main road.")
+        out["notes"].append("No direct bus or one-change journey found between these places."
+                            if not route_id else "That bus doesn't run between these places.")
     if out["walk_only"] and out["options"]:
         out["walk_only"]["faster_than_bus"] = out["walk_only"]["duration_s"] <= out["options"][0]["total_s"]
     return out
