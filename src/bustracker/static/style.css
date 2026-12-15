@@ -306,3 +306,12 @@ body:has(#panel:not([hidden])) #fare{right:calc(364px + var(--safe-r))}
   body:has(#panel:not([hidden])) #fare{right:calc(8px + var(--safe-r))}
   .fare-big{font-size:32px}
 }
+
+/* app bars: update prompt, install hint, offline notice */
+.appbar{position:fixed;z-index:9;left:50%;transform:translateX(-50%);bottom:calc(14px + var(--safe-b));max-width:min(520px,calc(100vw - 24px));
+  display:flex;align-items:center;gap:10px;flex-wrap:wrap;justify-content:center;padding:10px 14px;border-radius:var(--r-lg);font-size:13px;
+  background:var(--bg);box-shadow:var(--shadow);-webkit-backdrop-filter:blur(28px) saturate(1.8);backdrop-filter:blur(28px) saturate(1.8)}
+.appbar button{border:0;border-radius:var(--r-md);padding:7px 12px;background:var(--soft);color:var(--fg);font-weight:500}
+.appbar button.primary{background:var(--accent);color:var(--accent-fg);font-weight:600}
+.appbar.offline{bottom:auto;top:calc(var(--topbar-h) + 18px + var(--safe-t));background:var(--warn-bg);color:var(--warn-fg)}
+@media (max-width:700px){body.sheet-open .appbar.install,body.tracking .appbar.install{display:none}}

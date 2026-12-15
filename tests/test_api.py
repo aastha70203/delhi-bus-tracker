@@ -143,3 +143,27 @@ def test_all_stops_compact(client):
     # same ids the arrivals endpoint knows
     assert client.get(f"/api/stops/{sid}/arrivals").status_code == 200
     assert "max-age" in r.headers["cache-control"]
+
+
+def test_app_is_installable_pwa(client):
+    from pathlib import Path
+
+    from bustracker.app import STATIC_DIR
+
+    sw = client.get("/sw.js")
+    assert sw.status_code == 200 and "javascript" in sw.headers["content-type"]
+    assert sw.headers["service-worker-allowed"] == "/" and "no-cache" in sw.headers["cache-control"]
+    assert "__BUILD__" not in sw.text and "__SHELL__" not in sw.text
+    shell = json.loads(sw.text.split("const SHELL = ")[1].split(";\n")[0])
+    assert "/" in shell and "/static/pwa.js" in shell and "/static/manifest.webmanifest" in shell
+    for path in shell:  # everything pre-cached must exist, or the worker would fail to install
+        assert client.get(path).status_code == 200, path
+
+    m = client.get("/static/manifest.webmanifest")
+    assert "manifest" in m.headers["content-type"]
+    man = m.json()
+    assert man["display"] == "standalone" and man["start_url"] == "/" and man["shortcuts"]
+    purposes = {i["purpose"] for i in man["icons"]}
+    assert {"any", "maskable"} <= purposes
+    for icon in man["icons"]:
+        assert (Path(STATIC_DIR) / icon["src"].removeprefix("/static/")).is_file()

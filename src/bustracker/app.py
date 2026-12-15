@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
 import logging
 import time
 from contextlib import asynccontextmanager
@@ -290,6 +291,21 @@ class Runtime:
             await self.feed.aclose()
         if self.model:
             self.model.close()
+
+
+def _service_worker_source() -> str:
+    """static/sw.js with __BUILD__ (hash of the app files) and __SHELL__ (what to pre-cache) filled in."""
+    files = sorted(p for p in STATIC_DIR.rglob("*") if p.is_file() and p.name != "sw.js" and "LICENSE" not in p.name)
+    stamp = hashlib.sha1(f"{__version__}".encode())
+    for p in files:
+        st = p.stat()
+        stamp.update(f"{p.name}:{st.st_size}:{int(st.st_mtime)}".encode())
+    shell = ["/"] + ["/static/" + p.relative_to(STATIC_DIR).as_posix() for p in files if not p.name.endswith(".txt")]
+    return (
+        (STATIC_DIR / "sw.js").read_text()
+        .replace("__BUILD__", stamp.hexdigest()[:12])
+        .replace("__SHELL__", orjson.dumps(shell).decode())
+    )
 
 
 def _parse_bbox(bbox: str) -> tuple[float, float, float, float]:
@@ -579,6 +595,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.get("/", include_in_schema=False)
     async def index():
         return FileResponse(STATIC_DIR / "index.html", headers={"Cache-Control": "no-cache"})
+
+    @app.get("/sw.js", include_in_schema=False)
+    async def service_worker():
+        """Root-scope service worker, stamped with a build id (so a new deploy is noticed) and the file list."""
+        return Response(
+            _service_worker_source(),
+            media_type="text/javascript",
+            headers={"Cache-Control": "no-cache", "Service-Worker-Allowed": "/"},
+        )
 
     app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
     return app

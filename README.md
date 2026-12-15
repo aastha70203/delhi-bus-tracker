@@ -67,6 +67,16 @@ agency (a GTFS zip + a stream of positions), so every component is exercised end
 * **Phone friendly** – bottom-sheet planner with a drag handle, notch/safe-area support, big touch targets, and an
   *Add to Home Screen* icon on iPhone and Android. Light and dark themes follow your device.
 
+## Install it as an app on your phone
+It is a **progressive web app**: no app store, no download, same on iPhone and Android, and it updates itself.
+
+* **iPhone (Safari):** open the live demo, tap **Share → Add to Home Screen**.
+* **Android (Chrome):** open the live demo, tap **Install** when offered (or menu → *Install app*).
+
+It then opens full-screen from its own icon, with long-press shortcuts for *Plan a trip* and *Find a bus*. The app shell is
+cached, so it opens instantly and tells you when you're offline; live buses, planning and tracking always use fresh data.
+When a new version is deployed, a small *Update* prompt appears (it never swaps files mid-trip).
+
 ## Quick start
 
 ```bash
