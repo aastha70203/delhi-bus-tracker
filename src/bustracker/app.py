@@ -596,6 +596,27 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def index():
         return FileResponse(STATIC_DIR / "index.html", headers={"Cache-Control": "no-cache"})
 
+    @app.get("/.well-known/assetlinks.json", include_in_schema=False)
+    async def asset_links():
+        """Digital Asset Links: proves this site and the Android app belong together, so the app opens the
+        site full-screen with no browser bar. Set ANDROID_PACKAGE and ANDROID_SHA256 (comma separated)."""
+        s = settings
+        if not (s.android_package and s.android_sha256):
+            raise HTTPException(404, "Android app not configured (ANDROID_PACKAGE / ANDROID_SHA256)")
+        return JSONResponse(
+            [
+                {
+                    "relation": ["delegate_permission/common.handle_all_urls"],
+                    "target": {
+                        "namespace": "android_app",
+                        "package_name": s.android_package,
+                        "sha256_cert_fingerprints": list(s.android_sha256),
+                    },
+                }
+            ],
+            headers={"Cache-Control": "public, max-age=300"},
+        )
+
     @app.get("/sw.js", include_in_schema=False)
     async def service_worker():
         """Root-scope service worker, stamped with a build id (so a new deploy is noticed) and the file list."""
