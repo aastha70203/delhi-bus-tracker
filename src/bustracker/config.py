@@ -26,9 +26,6 @@ class Settings:
     gtfs_static_url: str | None = None
     gtfs_static_token: str | None = None  # bearer token for a private download (e.g. GitHub release asset)
     gtfs_static_path: Path | None = None
-    # Android app (Trusted Web Activity) verification: package name + signing-key SHA-256 fingerprint(s)
-    android_package: str | None = None
-    android_sha256: tuple[str, ...] = ()
     poll_interval_s: float = 10.0
     # Added to every vehicle timestamp. Some AVL feeds report local time as if it were UTC
     # (a +19800 s skew): /api/stats shows `feed_clock_skew_s` so you can spot and correct that.
@@ -76,8 +73,6 @@ class Settings:
             gtfs_static_url=e("GTFS_STATIC_URL") or None,
             gtfs_static_token=e("GTFS_STATIC_TOKEN") or None,
             gtfs_static_path=Path(static_path) if static_path else None,
-            android_package=e("ANDROID_PACKAGE") or None,
-            android_sha256=tuple(x.strip().upper() for x in e("ANDROID_SHA256", "").split(",") if x.strip()),
             poll_interval_s=float(e("POLL_INTERVAL_S", "10")),
             feed_ts_offset_s=int(e("FEED_TS_OFFSET_S", "0")),
             data_dir=Path(e("DATA_DIR", "./data")),

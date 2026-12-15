@@ -77,8 +77,6 @@ It then opens full-screen from its own icon, with long-press shortcuts for *Plan
 cached, so it opens instantly and tells you when you're offline; live buses, planning and tracking always use fresh data.
 When a new version is deployed, a small *Update* prompt appears (it never swaps files mid-trip).
 
-* **Google Play (testing):** see [docs/ANDROID.md](docs/ANDROID.md) for wrapping the app as an Android package.
-
 ## Quick start
 
 ```bash

@@ -167,15 +167,3 @@ def test_app_is_installable_pwa(client):
     assert {"any", "maskable"} <= purposes
     for icon in man["icons"]:
         assert (Path(STATIC_DIR) / icon["src"].removeprefix("/static/")).is_file()
-
-
-def test_asset_links_for_the_android_app(client, tmp_path):
-    assert client.get("/.well-known/assetlinks.json").status_code == 404  # not configured -> not published
-    s = Settings(mode="sim", data_dir=tmp_path, sim_routes=3, sim_vehicles=10, sim_warmup_hours=1,
-                 android_package="com.example.delhibuses", android_sha256=("AA:BB:CC",))
-    with TestClient(create_app(s)) as c:
-        r = c.get("/.well-known/assetlinks.json")
-    assert r.status_code == 200 and r.headers["content-type"].startswith("application/json")
-    t = r.json()[0]["target"]
-    assert t["namespace"] == "android_app" and t["package_name"] == "com.example.delhibuses"
-    assert t["sha256_cert_fingerprints"] == ["AA:BB:CC"]
