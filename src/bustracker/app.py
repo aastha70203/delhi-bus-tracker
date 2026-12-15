@@ -93,7 +93,7 @@ class Runtime:
                     url = await resolve_github_asset(client, url, headers)
                 headers["Accept"] = "application/octet-stream"
             log.info("downloading static GTFS from %s", url.split("?")[0])  # type: ignore[union-attr]
-            async with client.stream("GET", url, params=params, headers=headers) as r:  # type: ignore[arg-type]
+            async with client.stream("GET", url, params=params or None, headers=headers) as r:  # type: ignore[arg-type]
                 if r.status_code in (401, 403):
                     raise RuntimeError(f"static GTFS download refused (HTTP {r.status_code}): check OTD_API_KEY / URL")
                 r.raise_for_status()

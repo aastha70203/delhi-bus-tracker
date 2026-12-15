@@ -77,7 +77,8 @@ class FeedClient:
         self._http = httpx.AsyncClient(timeout=timeout_s, headers=headers, transport=transport)
 
     async def fetch(self) -> list[Vehicle]:
-        r = await self._http.get(self.url, params=self.params)
+        # NB: params={} would wipe the URL's own query string (httpx), so pass None when empty.
+        r = await self._http.get(self.url, params=self.params or None)
         if r.status_code in (401, 403):
             raise RuntimeError(f"feed rejected the request (HTTP {r.status_code}): check OTD_API_KEY")
         r.raise_for_status()

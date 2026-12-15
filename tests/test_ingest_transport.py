@@ -105,3 +105,18 @@ async def test_non_protobuf_body_is_described():
     with pytest.raises(RuntimeError, match="not GTFS-realtime.*content-type.*message"):
         await c.fetch()
     await c.aclose()
+
+
+@pytest.mark.asyncio
+async def test_url_query_string_is_preserved():
+    seen = {}
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        seen["url"] = str(req.url)
+        return httpx.Response(200, content=feed_bytes())
+
+    url = "https://example.test/get-file?agency=delhi-buses&category=realtime_gtfs&filename=VehiclePositions.pb"
+    c = FeedClient(url, "K", transport=httpx.MockTransport(handler))
+    await c.fetch()
+    await c.aclose()
+    assert seen["url"] == url
