@@ -10,7 +10,20 @@ pinned: false
 
 # Delhi Live Bus Tracker
 
+**Live demo: <https://delhi-bus-tracker.onrender.com>** &nbsp;(free hosting: the first visit after a quiet spell can take
+about a minute to wake up, and a few more minutes to load the route data)
+
 Real-time bus positions for Delhi on a live map, with predicted arrival times at every stop.
+
+![Live buses (coloured by speed) and bus stops across Delhi](docs/screenshot-map.png)
+
+*About 3,000 real buses from the Delhi Transport Stack feed, coloured by speed, with every bus stop (white dots).
+The screenshot was taken without the street-map tiles, so the buses and stops themselves trace the road network.*
+
+![Trip planner: pick two bus stops and see the live bus to take](docs/screenshot-planner.png)
+
+*Trip planner: choose a boarding and a destination stop, and get the next live buses with wait, ride time and a
+"Track this bus" mode.*
 
 It ingests the [Delhi Open Transit Data](https://otd.delhi.gov.in/) **GTFS-realtime** feed, indexes vehicles
 with **H3**, fans position updates out to browsers over **WebSockets** (each client only receives what is in
