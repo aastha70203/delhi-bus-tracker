@@ -90,3 +90,34 @@ def test_github_file_shorthand(tmp_path, monkeypatch, zip_bytes):
 def test_github_file_bad_spec():
     with pytest.raises(RuntimeError, match="github-file:owner/repo@branch"):
         appmod.github_file_url("github-file:nonsense")
+
+
+def _run_status(tmp_path, monkeypatch, repo_status, rate_status=200):
+    def handler(req: httpx.Request) -> httpx.Response:
+        if req.url.path.endswith("/rate_limit"):
+            return httpx.Response(rate_status, json={})
+        if req.url.path == "/repos/o/r":
+            return httpx.Response(repo_status, json={})
+        return httpx.Response(404)
+
+    real = httpx.AsyncClient
+    monkeypatch.setattr(appmod.httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(handler), **kw))
+    s = Settings(
+        mode="live", gtfs_static_url="github-file:o/r@main/d/g.zip", gtfs_static_token="github_pat_x", data_dir=tmp_path
+    )
+    return asyncio.run(appmod.Runtime(s)._download_static())
+
+
+def test_diagnosis_token_cannot_see_repo(tmp_path, monkeypatch):
+    with pytest.raises(RuntimeError, match="cannot see o/r"):
+        _run_status(tmp_path, monkeypatch, 404)
+
+
+def test_diagnosis_bad_token(tmp_path, monkeypatch):
+    with pytest.raises(RuntimeError, match="rejects the token"):
+        _run_status(tmp_path, monkeypatch, 404, rate_status=401)
+
+
+def test_diagnosis_wrong_path(tmp_path, monkeypatch):
+    with pytest.raises(RuntimeError, match="check branch and path"):
+        _run_status(tmp_path, monkeypatch, 200)

@@ -38,6 +38,31 @@ STATIC_DIR = Path(__file__).parent / "static"
 WARMUP_MIN_OBS = 50_000
 
 
+async def diagnose_github(client: httpx.AsyncClient, url: str, token: str, status: int) -> str:
+    """Explain a GitHub refusal without logging the token: bad token, token can't see the repo, or file missing."""
+    hdr = {"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json"}
+    kind = "fine-grained (github_pat_)" if token.startswith("github_pat_") else "classic/other"
+    if token != token.strip() or any(c.isspace() for c in token):
+        return "GTFS_STATIC_TOKEN contains whitespace/newline: re-paste it without spaces"
+    try:
+        parts = url.split("/")
+        repo = f"{parts[4]}/{parts[5]}"
+        who = await client.get("https://api.github.com/rate_limit", headers=hdr)
+        rr = await client.get(f"https://api.github.com/repos/{repo}", headers=hdr)
+    except Exception as e:  # network trouble while diagnosing
+        return f"GitHub returned {status} and the diagnosis failed ({type(e).__name__})"
+    if who.status_code == 401:
+        return f"GitHub rejects the token (HTTP 401, {kind}, len={len(token)}): it is invalid, expired or mis-pasted"
+    if rr.status_code == 404:
+        return (
+            f"token ({kind}) is valid but cannot see {repo}: in GitHub token settings set Repository access to "
+            f"include this repo and Contents: Read-only"
+        )
+    if rr.status_code == 200:
+        return f"token can see {repo} but GitHub returned {status} for the file: check branch and path in the URL"
+    return f"GitHub returned {status}; repo check returned {rr.status_code} ({kind} token)"
+
+
 def github_file_url(spec: str) -> str:
     """`github-file:owner/repo@ref/path/to/file.zip` -> contents-API URL (private repos, files up to 100 MB)."""
     try:
@@ -110,6 +135,12 @@ class Runtime:
                     headers["Accept"] = "application/octet-stream"
             log.info("downloading static GTFS from %s", url.split("?")[0])  # type: ignore[union-attr]
             async with client.stream("GET", url, params=params or None, headers=headers) as r:  # type: ignore[arg-type]
+                if (
+                    r.status_code in (401, 403, 404)
+                    and s.gtfs_static_token
+                    and url.startswith("https://api.github.com/")
+                ):
+                    raise RuntimeError(await diagnose_github(client, url, s.gtfs_static_token, r.status_code))
                 if r.status_code in (401, 403):
                     raise RuntimeError(f"static GTFS download refused (HTTP {r.status_code}): check OTD_API_KEY / URL")
                 r.raise_for_status()
