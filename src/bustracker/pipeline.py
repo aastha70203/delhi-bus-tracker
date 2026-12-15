@@ -65,19 +65,26 @@ class Pipeline:
         self.by_pattern: dict[int, set[str]] = {}
         self.errors: deque[float] = deque(maxlen=1000)  # signed (actual - predicted) seconds
         self.last_batch_wall: float = 0.0
+        self.last_batch: dict = {}
+        self._nomatch: dict[str, float] = {}  # vid -> last failed route-match attempt
+        self.match_modes = {"trip": 0, "route": 0}
 
     # ------------------------------------------------------------------ ingest
     def process(self, vehicles: list[Vehicle]) -> list[Update]:
         t0 = time.perf_counter()
         w, s, e, n = self.bbox
         out: list[Update] = []
+        dropped = {"out_of_bounds": 0, "stale": 0}
+        wall = time.time()
         for v in vehicles:
             if not (s <= v.lat <= n and w <= v.lon <= e):
                 M.DROPPED.labels("out_of_bounds").inc()
+                dropped["out_of_bounds"] += 1
                 continue
             prev = self.store.vehicles.get(v.id)
             if prev is not None and v.ts <= prev.ts:
                 M.DROPPED.labels("stale").inc()
+                dropped["stale"] += 1
                 continue
             if v.route_id is None and v.trip_id and self.static:
                 pat = self.static.pattern_for_trip(v.trip_id)
@@ -92,6 +99,16 @@ class Pipeline:
             self._track(v)
             out.append(Update(v, old_cell))
         self.last_batch_wall = time.time()
+        ages = sorted(wall - v.ts for v in vehicles)
+        self.last_batch = {
+            "received": len(vehicles),
+            "applied": len(out),
+            "dropped": dropped,
+            # Median (now - vehicle timestamp). Large/negative values mean a lagging feed or a clock/zone bug.
+            "clock_skew_s": round(ages[len(ages) // 2]) if ages else None,
+            "with_trip_id": sum(1 for v in vehicles if v.trip_id),
+            "with_route_id": sum(1 for v in vehicles if v.route_id),
+        }
         M.BATCHES.inc()
         M.UPDATES.inc(len(out))
         M.VEHICLES.set(len(self.store))
@@ -117,16 +134,55 @@ class Pipeline:
                 if not members:
                     del self.by_pattern[tr.pattern_id]
 
+    def _match_route(self, v: Vehicle, tr: Track | None) -> Pattern | None:
+        """No usable trip_id: pick the pattern of the vehicle's route that it is driving along.
+
+        Candidates are the route's patterns (one per direction/variant). The best is the one
+        whose shape passes closest to the bus, with a penalty when the bus's heading disagrees
+        with the shape's direction of travel there. Cheap bounding-box rejection and a retry
+        back-off keep this off the hot path.
+        """
+        if not v.route_id or not self.static:
+            return None
+        if tr is not None:  # already matched: keep it (re-evaluated only if the bus leaves the shape)
+            return self.static.pattern(tr.pattern_id)
+        if v.ts - self._nomatch.get(v.id, 0) < 30:
+            return None
+        best, best_score = None, 1e9
+        for pid in self.static.patterns_for_route(v.route_id):
+            pat = self.static.pattern(pid)
+            if pat is None or not pat.line.near(v.lat, v.lon, 250.0):
+                continue
+            dist, off = pat.line.project(v.lat, v.lon)
+            if off > 120:
+                continue
+            score = off
+            if v.bearing is not None:
+                diff = abs((v.bearing - pat.line.heading_at(dist) + 540) % 360 - 180)
+                score += 0 if diff < 60 else 150 if diff < 120 else 400
+            if score < best_score:
+                best, best_score = pat, score
+        if best is None:
+            self._nomatch[v.id] = v.ts
+            if len(self._nomatch) > 50_000:
+                self._nomatch.clear()
+        return best
+
     def _track(self, v: Vehicle) -> None:
-        if not self.static or not v.trip_id:
-            return
-        pattern = self.static.pattern_for_trip(v.trip_id)
-        if pattern is None:
+        if not self.static:
             return
         tr = self.tracks.get(v.id)
+        pattern = self.static.pattern_for_trip(v.trip_id) if v.trip_id else None
+        mode = "trip"
+        if pattern is None:
+            pattern, mode = self._match_route(v, tr), "route"
+        if pattern is None:
+            return
+        trip_key = v.trip_id if mode == "trip" else f"route:{pattern.pattern_id}"
         if tr is not None and tr.pattern_id != pattern.pattern_id:
             self._drop_track(v.id)
             tr = None
+        v_trip_id = trip_key
 
         hint = tr.dist if tr else None
         dist, offset = pattern.line.project(v.lat, v.lon, hint=hint)
@@ -136,19 +192,26 @@ class Pipeline:
             return
 
         if tr is None:
-            self.tracks[v.id] = Track(v.trip_id, pattern.pattern_id, pattern.shape_key, dist, v.ts)
+            self.tracks[v.id] = Track(v_trip_id, pattern.pattern_id, pattern.shape_key, dist, v.ts)
             self.by_pattern.setdefault(pattern.pattern_id, set()).add(v.id)
+            self.match_modes[mode] += 1
             return
 
         dt = v.ts - tr.ts
         if dist < tr.dist - 100:  # restarted the loop / jumped backwards
+            if mode == "route":
+                # Without a trip_id a backwards move usually means the bus turned around at the
+                # terminus: forget this direction and re-match against both on the next report.
+                self._drop_track(v.id)
+                self._nomatch.pop(v.id, None)
+                return
             tr.dist, tr.ts, tr.pending = dist, v.ts, {}
             return
         dist = max(dist, tr.dist)
         if 3 <= dt <= 300:
             self._learn(tr, pattern, dist, v.ts, dt)
             self._score(tr, pattern, dist, v.ts)
-        tr.trip_id, tr.dist, tr.ts = v.trip_id, dist, v.ts
+        tr.trip_id, tr.dist, tr.ts = v_trip_id, dist, v.ts
         if 3 <= dt <= 300:
             self._record_prediction(tr, pattern)
 

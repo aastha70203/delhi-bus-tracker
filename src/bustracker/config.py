@@ -23,6 +23,9 @@ class Settings:
     gtfs_static_url: str | None = None
     gtfs_static_path: Path | None = None
     poll_interval_s: float = 10.0
+    # Added to every vehicle timestamp. Some AVL feeds report local time as if it were UTC
+    # (a +19800 s skew): /api/stats shows `feed_clock_skew_s` so you can spot and correct that.
+    feed_ts_offset_s: int = 0
     data_dir: Path = Path("./data")
 
     # Geospatial index: H3 resolution 7 ~ 1.2 km edge, ~5 km2 per cell.
@@ -66,6 +69,7 @@ class Settings:
             gtfs_static_url=e("GTFS_STATIC_URL") or None,
             gtfs_static_path=Path(static_path) if static_path else None,
             poll_interval_s=float(e("POLL_INTERVAL_S", "10")),
+            feed_ts_offset_s=int(e("FEED_TS_OFFSET_S", "0")),
             data_dir=Path(e("DATA_DIR", "./data")),
             h3_res=int(e("H3_RES", "7")),
             max_cells_per_client=int(e("MAX_CELLS_PER_CLIENT", "1500")),

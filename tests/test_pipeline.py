@@ -95,3 +95,51 @@ def test_off_route_vehicle_is_not_tracked(static, net):
     p.process([v])
     assert v.id not in p.tracks
     assert p.store.vehicles[v.id]  # but it's still shown on the map
+
+
+def strip_trip_ids(vs):
+    for v in vs:
+        v.trip_id = None
+    return vs
+
+
+def test_route_matching_when_feed_has_no_trip_ids(static, net):
+    """Some feeds give route_id but no trip_id: buses must still be matched, in the right direction."""
+    with_trip = make(static)
+    no_trip = make(static)
+    sim_a, sim_b = FleetSim(net, 48, seed=21, ts0=T0), FleetSim(net, 48, seed=21, ts0=T0)
+    ts = T0
+    for _ in range(60):
+        ts += 10
+        with_trip.process(sim_a.step(ts))
+        no_trip.process(strip_trip_ids(sim_b.step(ts)))
+    assert len(no_trip.tracks) >= 0.85 * len(with_trip.tracks)
+    agree = sum(
+        1
+        for vid, tr in no_trip.tracks.items()
+        if vid in with_trip.tracks and with_trip.tracks[vid].pattern_id == tr.pattern_id
+    )
+    assert agree >= 0.9 * len(no_trip.tracks), (agree, len(no_trip.tracks))  # direction chosen correctly
+    assert no_trip.match_modes["route"] > 0 and no_trip.model.observations > 200
+    assert all(t.trip_id.startswith("route:") for t in no_trip.tracks.values())
+
+
+def test_route_matched_bus_flips_direction_at_terminus(static, net):
+    p = make(static)
+    sim = FleetSim(net, 6, seed=5, ts0=T0)
+    ts = T0
+    seen: dict[str, set[int]] = {}
+    for _ in range(900):  # long enough for several buses to reach a terminus and turn round
+        ts += 20
+        p.process(strip_trip_ids(sim.step(ts)))
+        for vid, tr in p.tracks.items():
+            seen.setdefault(vid, set()).add(tr.pattern_id)
+    assert any(len(pids) >= 2 for pids in seen.values()), "no bus ever switched direction"
+
+
+def test_batch_diagnostics_expose_feed_problems(static):
+    p = make(static)
+    p.process([Vehicle("a", 28.6, 77.2, T0, trip_id="R101-0-0"), Vehicle("b", 0.0, 0.0, T0)])
+    lb = p.last_batch
+    assert lb["received"] == 2 and lb["applied"] == 1 and lb["dropped"]["out_of_bounds"] == 1
+    assert lb["with_trip_id"] == 1 and lb["clock_skew_s"] is not None

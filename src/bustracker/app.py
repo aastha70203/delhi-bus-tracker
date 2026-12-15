@@ -6,6 +6,7 @@ import asyncio
 import contextlib
 import logging
 import time
+import zipfile
 from contextlib import asynccontextmanager
 from dataclasses import asdict
 from pathlib import Path
@@ -53,19 +54,27 @@ class Runtime:
         self.ready = False
         self.started_at = time.time()
         self.warmup_done = False
+        self.static_status = "loading"  # loading | ready | missing | error
+        self.static_error: str | None = None
 
     # ------------------------------------------------------------ static data
     async def _download_static(self) -> Path:
         s = self.settings
         dest = s.data_dir / "gtfs_download.zip"
-        params = {"key": s.otd_api_key} if s.otd_api_key else {}
-        log.info("downloading static GTFS from %s", s.gtfs_static_url)
-        async with httpx.AsyncClient(timeout=300, follow_redirects=True) as client:
-            async with client.stream("GET", s.gtfs_static_url, params=params) as r:  # type: ignore[arg-type]
+        url = s.gtfs_static_url
+        params = {"key": s.otd_api_key} if s.otd_api_key and "key=" not in url else {}  # type: ignore[operator]
+        log.info("downloading static GTFS from %s", url.split("?")[0])  # type: ignore[union-attr]
+        async with httpx.AsyncClient(timeout=httpx.Timeout(30, read=300), follow_redirects=True) as client:
+            async with client.stream("GET", url, params=params) as r:  # type: ignore[arg-type]
+                if r.status_code in (401, 403):
+                    raise RuntimeError(f"static GTFS download refused (HTTP {r.status_code}): check OTD_API_KEY / URL")
                 r.raise_for_status()
                 with open(dest, "wb") as f:
                     async for chunk in r.aiter_bytes(1 << 20):
                         f.write(chunk)
+        if not zipfile.is_zipfile(dest):
+            raise RuntimeError("GTFS_STATIC_URL did not return a zip file (login page or wrong link?)")
+        log.info("static GTFS downloaded: %.1f MB", dest.stat().st_size / 1e6)
         return dest
 
     async def prepare_static(self) -> None:
@@ -77,16 +86,14 @@ class Runtime:
             await asyncio.to_thread(write_gtfs_zip, self.net, zpath)
             await asyncio.to_thread(load_gtfs_zip, zpath, s.static_db)
         elif not s.static_db.exists():
-            try:
-                if s.gtfs_static_path:
-                    await asyncio.to_thread(load_gtfs_zip, s.gtfs_static_path, s.static_db)
-                elif s.gtfs_static_url:
-                    zpath = await self._download_static()
-                    await asyncio.to_thread(load_gtfs_zip, zpath, s.static_db)
-                else:
-                    log.warning("no static GTFS configured: map works, ETAs/stops disabled")
-            except Exception:
-                log.exception("static GTFS load failed; continuing without stops/ETAs")
+            if s.gtfs_static_path:
+                await asyncio.to_thread(load_gtfs_zip, s.gtfs_static_path, s.static_db)
+            elif s.gtfs_static_url:
+                zpath = await self._download_static()
+                await asyncio.to_thread(load_gtfs_zip, zpath, s.static_db)
+                zpath.unlink(missing_ok=True)
+            else:
+                log.warning("no static GTFS configured: map works, ETAs/stops disabled")
         if s.static_db.exists():
             self.static = StaticData(s.static_db)
 
@@ -128,13 +135,36 @@ class Runtime:
         self.model.flush()
         log.info("simulated warm-up done: %d observations", self.model.observations)
 
+    async def _load_static_bg(self) -> None:
+        """Live mode: load the (large) static feed without blocking startup, so the map and the
+        health check are up immediately; stops, ETAs and planning light up when this finishes."""
+        assert self.pipeline
+        retry = 30.0
+        while True:
+            self.static_status, self.static_error = "loading", None
+            try:
+                t0 = time.time()
+                await self.prepare_static()
+                if self.static:
+                    self.pipeline.static = self.static
+                    self.static_status = "ready"
+                    log.info("static data ready in %.0fs", time.time() - t0)
+                else:
+                    self.static_status = "missing"
+                return
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                self.static_status, self.static_error = "error", f"{type(exc).__name__}: {exc}"
+                log.exception("static GTFS load failed; retrying in %.0fs", retry)
+                await asyncio.sleep(retry)
+                retry = min(900.0, retry * 2)
+
     async def start(self) -> None:
         s = self.settings
-        await self.prepare_static()
+        s.data_dir.mkdir(parents=True, exist_ok=True)
         self.model = SpeedModel(s.speeds_db)
-        if s.mode == "sim" and self.static:
-            await asyncio.to_thread(self._warmup)
-        self.pipeline = Pipeline(self.store, self.static, self.model, s.geo_bbox)
+        self.pipeline = Pipeline(self.store, None, self.model, s.geo_bbox)
         self.hub = Hub(
             self.store,
             s.h3_res,
@@ -144,6 +174,14 @@ class Runtime:
             s.max_clients,
             info={"mode": s.mode, "h3_res": s.h3_res, "version": __version__},
         )
+        if s.mode == "sim":  # small and fast: finish before serving
+            await self.prepare_static()
+            self.static_status = "ready" if self.static else "missing"
+            self.pipeline.static = self.static
+            if self.static:
+                await asyncio.to_thread(self._warmup)
+        else:
+            self.tasks.append(asyncio.create_task(self._load_static_bg()))
         self.bus.subscribe(self._on_batch)
         await self.bus.start()
         if s.ingest_enabled:
@@ -151,7 +189,7 @@ class Runtime:
                 sim = FleetSim(self.net, s.sim_vehicles, s.sim_seed)
                 self.tasks.append(asyncio.create_task(sim_loop(sim, self.bus, s.poll_interval_s, self.feed_state)))
             else:
-                self.feed = FeedClient(s.vehicle_positions_url, s.otd_api_key)
+                self.feed = FeedClient(s.vehicle_positions_url, s.otd_api_key, ts_offset_s=s.feed_ts_offset_s)
                 self.tasks.append(
                     asyncio.create_task(poll_loop(self.feed, self.bus, s.poll_interval_s, self.feed_state))
                 )
@@ -232,9 +270,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.get("/readyz", include_in_schema=False)
     async def readyz(request: Request):
         rt = rt_of(request)
-        if not rt.ready:
+        # Live mode: if the portal is down at boot we still want to be "up" (degraded), otherwise the
+        # platform restart-loops us during every upstream outage.
+        grace = rt.settings.mode == "live" and time.time() - rt.started_at > 45
+        if not rt.ready and not grace:
             return JSONResponse({"status": "starting"}, status_code=503)
-        return {"status": "ready", "vehicles": len(rt.store)}
+        return {
+            "status": "ready" if rt.ready else "degraded",
+            "vehicles": len(rt.store),
+            "static": rt.static_status,
+        }
 
     @app.get("/metrics", include_in_schema=False)
     async def metrics():
@@ -258,6 +303,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "feed_age_s": age,
             "feed_last_error": rt.feed_state.get("last_error"),
             "static": rt.static.counts() if rt.static else None,
+            "static_status": rt.static_status,
+            "static_error": rt.static_error,
+            "feed": {
+                "last_batch": p.last_batch,
+                "trip_matched": p.match_modes["trip"],
+                "route_matched": p.match_modes["route"],
+                "last_error": rt.feed_state.get("last_error"),
+                "last_ok_age_s": round(time.time() - rt.feed_state["last_ok"], 1)
+                if "last_ok" in rt.feed_state
+                else None,
+            },
             "eta_model": {"observations": rt.model.observations, "stats": len(rt.model.stats)},
             "eta_accuracy": p.accuracy(),
         }

@@ -23,6 +23,8 @@ import zipfile
 from array import array
 from collections import OrderedDict
 from dataclasses import dataclass
+from itertools import groupby
+from operator import itemgetter
 from pathlib import Path
 
 from .geo import Polyline, haversine_m
@@ -53,13 +55,44 @@ def _rows(zf: zipfile.ZipFile, name: str):
     return csv.DictReader(io.TextIOWrapper(zf.open(info), encoding="utf-8-sig", newline=""))
 
 
+def _batched(it, n=50_000):
+    batch = []
+    for row in it:
+        batch.append(row)
+        if len(batch) >= n:
+            yield batch
+            batch = []
+    if batch:
+        yield batch
+
+
 def load_gtfs_zip(zip_path: str | Path, db_path: str | Path) -> dict[str, int]:
-    """Parse a GTFS zip and (atomically) write the runtime database. Returns row counts."""
+    """Parse a GTFS zip and (atomically) write the runtime database. Returns row counts.
+
+    Memory stays flat on city-scale feeds: the two huge tables (stop_times, shapes) are
+    streamed into a scratch SQLite file on disk and read back one trip / one shape at a
+    time, instead of being held in Python dicts.
+    """
     db_path = Path(db_path)
     db_path.parent.mkdir(parents=True, exist_ok=True)
     tmp = db_path.with_suffix(".tmp")
-    tmp.unlink(missing_ok=True)
+    work_path = db_path.with_suffix(".work")
+    for f in (tmp, work_path):
+        f.unlink(missing_ok=True)
+    try:
+        return _load(zip_path, db_path, tmp, work_path)
+    finally:
+        tmp.unlink(missing_ok=True)
+        work_path.unlink(missing_ok=True)
 
+
+def _load(zip_path, db_path: Path, tmp: Path, work_path: Path) -> dict[str, int]:
+    work = sqlite3.connect(work_path)
+    work.executescript(
+        "PRAGMA journal_mode=OFF; PRAGMA synchronous=OFF;"
+        "CREATE TABLE st(trip_id TEXT, seq INTEGER, stop_id TEXT);"
+        "CREATE TABLE sh(shape_id TEXT, seq INTEGER, lat REAL, lon REAL);"
+    )
     with zipfile.ZipFile(zip_path) as zf:
         stops: dict[str, tuple[str, float, float]] = {}
         for r in _rows(zf, "stops.txt") or []:
@@ -71,52 +104,88 @@ def load_gtfs_zip(zip_path: str | Path, db_path: str | Path) -> dict[str, int]:
             r["route_id"]: (r.get("route_short_name", ""), r.get("route_long_name", ""))
             for r in (_rows(zf, "routes.txt") or [])
         }
-        shapes: dict[str, list[tuple[int, float, float]]] = {}
-        for r in _rows(zf, "shapes.txt") or []:
-            try:
-                shapes.setdefault(r["shape_id"], []).append(
-                    (int(r["shape_pt_sequence"]), float(r["shape_pt_lat"]), float(r["shape_pt_lon"]))
-                )
-            except (KeyError, ValueError):
-                continue
         trips: dict[str, tuple[str, str | None, str]] = {}
         for r in _rows(zf, "trips.txt") or []:
             trips[r["trip_id"]] = (r["route_id"], r.get("shape_id") or None, r.get("trip_headsign", ""))
-        stop_times: dict[str, list[tuple[int, str]]] = {}
-        for r in _rows(zf, "stop_times.txt") or []:
-            try:
-                stop_times.setdefault(r["trip_id"], []).append((int(r["stop_sequence"]), r["stop_id"]))
-            except (KeyError, ValueError):
-                continue
+
+        def shape_rows():
+            for r in _rows(zf, "shapes.txt") or []:
+                try:
+                    yield (
+                        r["shape_id"],
+                        int(r["shape_pt_sequence"]),
+                        float(r["shape_pt_lat"]),
+                        float(r["shape_pt_lon"]),
+                    )
+                except (KeyError, ValueError):
+                    continue
+
+        def stop_time_rows():
+            for r in _rows(zf, "stop_times.txt") or []:
+                try:
+                    yield (r["trip_id"], int(r["stop_sequence"]), r["stop_id"])
+                except (KeyError, ValueError):
+                    continue
+
+        for batch in _batched(shape_rows()):
+            work.executemany("INSERT INTO sh VALUES (?,?,?,?)", batch)
+        for batch in _batched(stop_time_rows()):
+            work.executemany("INSERT INTO st VALUES (?,?,?)", batch)
+    work.executescript("CREATE INDEX sh_i ON sh(shape_id, seq); CREATE INDEX st_i ON st(trip_id, seq);")
 
     con = sqlite3.connect(tmp)
     con.executescript(SCHEMA)
     con.executemany("INSERT INTO routes VALUES (?,?,?)", [(k, *v) for k, v in routes.items()])
     con.executemany("INSERT INTO stops VALUES (?,?,?,?)", [(k, *v) for k, v in stops.items()])
 
-    shape_lines: dict[str, Polyline] = {}
+    line_cache: dict[str, Polyline] = {}
+    written: set[str] = set()
+
+    def line_for(shape_key: str, shape_id: str | None, seq_stops: tuple[str, ...]) -> Polyline | None:
+        ln = line_cache.get(shape_key)
+        if ln is None:
+            if shape_id is not None:
+                pts = list(work.execute("SELECT lat, lon FROM sh WHERE shape_id=? ORDER BY seq", (shape_id,)))
+                ln = Polyline(pts) if len(pts) >= 2 else None
+            else:
+                ln = Polyline([(stops[x][1], stops[x][2]) for x in seq_stops])
+            if ln is None:
+                return None
+            if len(line_cache) > 64:
+                line_cache.clear()
+            line_cache[shape_key] = ln
+        if shape_key not in written:
+            flat = array("d")
+            for la, lo in ln.pts:
+                flat.extend((la, lo))
+            con.execute("INSERT OR IGNORE INTO shapes VALUES (?,?)", (shape_key, flat.tobytes()))
+            written.add(shape_key)
+        return ln
+
     patterns: dict[tuple, int] = {}
     n_patterns = n_trips = 0
-
-    for trip_id, (route_id, shape_id, headsign) in trips.items():
-        st = sorted(stop_times.get(trip_id, []))
-        seq_stops = [s for _, s in st if s in stops]
+    # One trip at a time, in (trip_id, stop_sequence) order straight from the index.
+    for trip_id, grp in groupby(
+        work.execute("SELECT trip_id, stop_id FROM st ORDER BY trip_id, seq"), key=itemgetter(0)
+    ):
+        meta = trips.get(trip_id)
+        if meta is None:
+            continue
+        route_id, shape_id, headsign = meta
+        seq_stops = tuple(sid for _, sid in grp if sid in stops)
         if len(seq_stops) < 2:
             continue
-        key = (route_id, shape_id, tuple(seq_stops))
+        key = (route_id, shape_id, seq_stops)
         pid = patterns.get(key)
         if pid is None:
-            if shape_id and shape_id in shapes and len(shapes[shape_id]) >= 2:
+            if shape_id:
                 shape_key = shape_id
-                if shape_key not in shape_lines:
-                    pts = [(la, lo) for _, la, lo in sorted(shapes[shape_id])]
-                    shape_lines[shape_key] = Polyline(pts)
+                line = line_for(shape_key, shape_id, seq_stops)
             else:
-                digest = hashlib.sha1(",".join(seq_stops).encode()).hexdigest()[:12]
-                shape_key = f"synth:{digest}"
-                if shape_key not in shape_lines:
-                    shape_lines[shape_key] = Polyline([(stops[s][1], stops[s][2]) for s in seq_stops])
-            line = shape_lines[shape_key]
+                line = None
+            if line is None:  # no (usable) shape: synthesise one from the stop sequence
+                shape_key = "synth:" + hashlib.sha1(",".join(seq_stops).encode()).hexdigest()[:12]
+                line = line_for(shape_key, None, seq_stops)
             pid = n_patterns = n_patterns + 1
             patterns[key] = pid
             con.execute("INSERT INTO patterns VALUES (?,?,?,?)", (pid, shape_key, route_id, headsign))
@@ -131,21 +200,17 @@ def load_gtfs_zip(zip_path: str | Path, db_path: str | Path) -> dict[str, int]:
         con.execute("INSERT INTO trips VALUES (?,?)", (trip_id, pid))
         n_trips += 1
 
-    for shape_key, line in shape_lines.items():
-        flat = array("d")
-        for la, lo in line.pts:
-            flat.extend((la, lo))
-        con.execute("INSERT INTO shapes VALUES (?,?)", (shape_key, flat.tobytes()))
     counts = {
         "routes": len(routes),
         "stops": len(stops),
-        "shapes": len(shape_lines),
+        "shapes": len(written),
         "patterns": n_patterns,
         "trips": n_trips,
     }
     con.execute("INSERT INTO meta VALUES ('counts', ?)", (repr(counts),))
     con.commit()
     con.close()
+    work.close()
     os.replace(tmp, db_path)
     log.info("loaded GTFS: %s", counts)
     return counts

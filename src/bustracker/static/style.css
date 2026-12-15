@@ -110,3 +110,6 @@ button.primary.wide{border:0;background:var(--accent)}
   #planner{left:8px;right:8px;width:auto;top:auto;bottom:8px;max-height:62vh}
   #tracker{bottom:8px}#sim-banner{display:none}.controls{flex-wrap:wrap}
 }
+
+#sim-banner[data-kind=bad]{background:#fde8e8;border-color:#f3b4b4;color:#8a1c1c}
+#sim-banner[data-kind=info]{background:#e8f1fd;border-color:#b4d0f3;color:#1a4a8a}

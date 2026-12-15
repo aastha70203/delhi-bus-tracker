@@ -137,7 +137,7 @@ function connect() {
     lastMsg = Date.now();
     const m = JSON.parse(ev.data);
     if (m.t === 'hello') {
-      mode = m.mode; $('sim-banner').hidden = mode !== 'sim';
+      mode = m.mode;
       setStatus(true, mode === 'sim' ? 'live (simulated)' : 'live');
     } else if (m.t === 's') {
       const ids = new Set(m.v.map((r) => r[0]));
@@ -274,12 +274,26 @@ async function selectStop(id) {
 }
 
 /* ---------------------------------------------------------------- header stats */
+function setBanner(text, kind) {
+  const b = $('sim-banner');
+  b.hidden = !text; b.textContent = text || ''; b.dataset.kind = kind || '';
+}
 async function pollStats() {
   try {
     const s = await (await fetch('/api/stats')).json();
     $('n-total').textContent = s.vehicles;
     const a = s.eta_accuracy;
     $('eta-acc').firstElementChild.textContent = a && a.samples >= 20 ? `±${Math.round(a.mae_s)}s` : '–';
+    mode = s.mode;
+    // Say plainly what the data is, and what is missing, instead of showing a quietly empty map.
+    if (s.mode === 'sim') setBanner('Simulated fleet — no OTD API key configured. Positions are synthetic.', 'sim');
+    else if (s.static_status === 'error') setBanner(`Route data failed to load (${s.static_error}). Retrying…`, 'bad');
+    else if (s.static_status === 'loading') setBanner('Loading Delhi route data… live positions are shown; arrivals and trip planning follow shortly.', 'info');
+    else if (s.static_status === 'missing') setBanner('Live positions only — no static GTFS configured, so stops, arrivals and planning are off.', 'info');
+    else if (s.feed && s.feed.last_error && (s.feed.last_ok_age_s == null || s.feed.last_ok_age_s > 60)) setBanner(`Live feed unavailable: ${s.feed.last_error}`, 'bad');
+    else if (s.vehicles === 0 && (s.feed_age_s == null || s.feed_age_s > 90)) setBanner('Waiting for live bus data…', 'info');
+    else setBanner('', '');
+    $('status').textContent = ws && ws.readyState === 1 ? (s.mode === 'sim' ? 'live (simulated)' : 'live') : $('status').textContent;
   } catch (_) { /* transient */ }
 }
 pollStats(); setInterval(pollStats, 10000);

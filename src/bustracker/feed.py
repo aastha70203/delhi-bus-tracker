@@ -17,6 +17,11 @@ from .models import Vehicle
 log = logging.getLogger(__name__)
 
 
+def _to_seconds(ts: int) -> int:
+    """GTFS-rt says seconds, but some feeds send milliseconds."""
+    return ts // 1000 if ts > 10**11 else ts
+
+
 def parse_vehicle_positions(content: bytes) -> list[Vehicle]:
     """Decode a GTFS-rt FeedMessage into Vehicles. Malformed entities are skipped."""
     feed = gtfs_realtime_pb2.FeedMessage()
@@ -40,7 +45,7 @@ def parse_vehicle_positions(content: bytes) -> list[Vehicle]:
                 id=vid,
                 lat=pos.latitude,
                 lon=pos.longitude,
-                ts=int(vp.timestamp) or header_ts,
+                ts=_to_seconds(int(vp.timestamp) or header_ts),
                 trip_id=vp.trip.trip_id or None,
                 route_id=vp.trip.route_id or None,
                 bearing=pos.bearing if pos.HasField("bearing") else None,
@@ -56,16 +61,25 @@ class FeedClient:
         url: str,
         api_key: str | None,
         timeout_s: float = 15.0,
+        ts_offset_s: int = 0,
         transport: httpx.AsyncBaseTransport | None = None,
     ):
         self.url = url
-        self.params = {"key": api_key} if api_key else {}
+        self.ts_offset_s = ts_offset_s
+        # Don't add ?key= twice if the configured URL already carries it.
+        self.params = {"key": api_key} if api_key and "key=" not in url else {}
         self._http = httpx.AsyncClient(timeout=timeout_s, headers={"User-Agent": "bustracker/1.0"}, transport=transport)
 
     async def fetch(self) -> list[Vehicle]:
         r = await self._http.get(self.url, params=self.params)
+        if r.status_code in (401, 403):
+            raise RuntimeError(f"feed rejected the request (HTTP {r.status_code}): check OTD_API_KEY")
         r.raise_for_status()
-        return parse_vehicle_positions(r.content)
+        vehicles = parse_vehicle_positions(r.content)
+        if self.ts_offset_s:
+            for v in vehicles:
+                v.ts += self.ts_offset_s
+        return vehicles
 
     async def aclose(self) -> None:
         await self._http.aclose()

@@ -47,6 +47,8 @@ class Polyline:
             cum.append(cum[-1] + math.hypot(x1 - x0, y1 - y0))
         self.cum = cum
         self.length = cum[-1]
+        lats, lons = [p[0] for p in pts], [p[1] for p in pts]
+        self._bbox = (min(lats), min(lons), max(lats), max(lons))
 
     def project(
         self,
@@ -93,6 +95,13 @@ class Polyline:
         t = 0.0 if seg == 0 else (dist - self.cum[i]) / seg
         (la0, lo0), (la1, lo1) = self.pts[i], self.pts[i + 1]
         return la0 + t * (la1 - la0), lo0 + t * (lo1 - lo0)
+
+    def near(self, lat: float, lon: float, margin_m: float) -> bool:
+        """Cheap test: is the point within `margin_m` of the line's bounding box?"""
+        s, w, n, e = self._bbox
+        dlat = margin_m / 111_000.0
+        dlon = margin_m / self._kx  # _kx = metres per degree of longitude
+        return s - dlat <= lat <= n + dlat and w - dlon <= lon <= e + dlon
 
     def slice(self, d0: float, d1: float) -> list[tuple[float, float]]:
         """Points of the sub-line between two distances along the line."""

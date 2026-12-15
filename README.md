@@ -62,17 +62,31 @@ First start in sim mode takes ~10 s: it builds a synthetic network and pre-train
 simulated traffic (cached in `./data` afterwards).
 
 ### Going live with real Delhi data
+Live mode needs two things from the [OTD portal](https://otd.delhi.gov.in/): an **API key** (register on the site) and the
+**static GTFS** zip (stops/routes/shapes/trips) that goes with the real-time feed.
 
-1. Register at <https://otd.delhi.gov.in/> and get an API key.
-2. Copy `.env.example` → `.env` and set `OTD_API_KEY`, plus `GTFS_STATIC_URL` (or download the static zip and set
-   `GTFS_STATIC_PATH`).
-3. `docker compose up --build` – `MODE` flips to `live` automatically when a key is present.
+1. Register at <https://otd.delhi.gov.in/> and copy your API key.
+2. On the portal's *Static Data* page, copy the **direct download link** of the GTFS zip.
+3. Set environment variables (`.env` locally, or *Environment* in Render):
+   `OTD_API_KEY=<your key>`, `GTFS_STATIC_URL=<that link>`. Leave `MODE` unset (it becomes `live` when a key is present)
+   and remove any old `MODE=sim`.
+4. Start it. The server answers immediately; the static feed downloads and loads **in the background** (the banner says
+   *Loading Delhi route data…*); live positions appear as soon as the first batch arrives.
+5. Open `/api/stats` and check the `feed` block:
+   * `last_batch.received` > 0 and `trip_matched` (or `route_matched`) > 0 → buses are being matched to routes.
+   * `clock_skew_s` near 0 → good. A steady ≈19800 means the feed labels local time as UTC → set `FEED_TS_OFFSET_S=-19800`.
+   * `static_status` `ready`; `static_error` / `feed.last_error` explain failures (bad key → *HTTP 401/403*, a login page
+     instead of a zip, etc.).
 
-> ⚠️ **Verify the endpoints.** The portal was not reachable from the environment this project was built in, so the
-> live path was tested against GTFS-rt protobuf fixtures and a mocked HTTP transport, **not** the real service.
-> The default `VEHICLE_POSITIONS_URL` and the `?key=` auth parameter follow the portal's documented pattern, but
-> confirm both (and the static-feed URL) in the portal's API docs after registering; every URL is an env var.
-> Also check the portal's terms of use for attribution/rate-limit requirements.
+Built for real-world feeds: the loader streams the big GTFS tables through SQLite (≈60 MB peak for 1.1 M stop-times, so it
+fits Render's free 512 MB); buses without a `trip_id` are matched to their route's shape by position and heading;
+millisecond timestamps are normalised; `/readyz` reports *degraded* rather than failing if the portal is down at boot.
+
+> ⚠️ **Not yet verified against the real portal.** It wasn't reachable from the environment this project was built in.
+> The live path is covered by tests against a mocked portal (HTTP feed + static zip, with and without trip ids, millisecond
+> timestamps, bad static file) but the first run on real data may still need adjustment — send `/api/stats` if it does.
+> DTC coverage in the feed isn't something I could confirm; check what the portal currently publishes. Review the
+> portal's terms of use for attribution and rate limits.
 
 ## Deploy
 
@@ -185,7 +199,7 @@ Redis, limits, CORS, geo bounding box).
 
 ## Development
 ```bash
-make test        # 64 tests: geometry, GTFS-rt parsing, loader, ETA maths, pipeline, planner/tracker, hub, API+WebSocket, Redis bus
+make test        # 71 tests: geometry, GTFS-rt parsing, loader, ETA maths, pipeline, planner/tracker, hub, API+WebSocket, Redis bus
 make lint
 make backtest    # ETA vs baseline
 make loadtest    # needs a running server
