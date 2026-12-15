@@ -6,7 +6,7 @@
   <title>Delhi Live Bus Tracker</title>
   <meta name="description" content="Real-time Delhi bus positions and predicted arrival times from GTFS-realtime open data.">
   <script src="/static/theme.js"></script>
-  <meta name="theme-color" content="#0f172a">
+  <meta name="theme-color" content="#000000">
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ctext y='.9em' font-size='90'%3E%F0%9F%9A%8C%3C/text%3E%3C/svg%3E">
   <link rel="stylesheet" href="/static/vendor/maplibre-gl.css">
   <link rel="stylesheet" href="/static/style.css">
@@ -16,17 +16,18 @@
 
   <header id="topbar">
     <div class="brand">
-      <span class="logo" aria-hidden="true">🚌</span>
+      <svg class="logo" viewBox="0 0 24 24" aria-hidden="true"><rect width="24" height="24" rx="6" fill="currentColor"/>
+        <path fill="var(--logo-fg)" fill-rule="evenodd" d="M6 7.2C6 6 7 5 8.2 5h7.6C17 5 18 6 18 7.2V15a1 1 0 0 1-1 1h-.4v1.3a.9.9 0 0 1-1.8 0V16H9.2v1.3a.9.9 0 0 1-1.8 0V16H7a1 1 0 0 1-1-1V7.2Zm2 .3v3.2h8V7.5H8Zm.9 5.7a.95.95 0 1 0 0 1.9.95.95 0 0 0 0-1.9Zm6.2 0a.95.95 0 1 0 0 1.9.95.95 0 0 0 0-1.9Z"/></svg>
       <div>
         <h1>Delhi Live Bus Tracker</h1>
         <div class="sub"><span id="dot" class="dot off"></span><span id="status">connecting…</span></div>
       </div>
     </div>
     <div class="controls">
-      <button id="btn-plan" class="primary" aria-expanded="false">🧭 Plan trip</button>
+      <button id="btn-plan" class="primary" aria-expanded="false">Plan trip</button>
       <input id="route" list="routes" placeholder="Route…  press /" autocomplete="off" aria-label="Filter by route">
       <datalist id="routes"></datalist>
-      <button id="theme" class="icon-btn" title="Switch light / dark theme" aria-label="Switch light or dark theme">🌙</button>
+      <button id="theme" class="icon-btn" title="Switch light / dark theme" aria-label="Switch light or dark theme"><svg viewBox="0 0 20 20" width="16" height="16" aria-hidden="true"><circle cx="10" cy="10" r="7.2" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M10 2.8a7.2 7.2 0 0 1 0 14.4z" fill="currentColor"/></svg></button>
     </div>
     <div class="stats">
       <div><b id="n-view">0</b><span>in view</span></div>
@@ -101,10 +102,10 @@
   </aside>
 
   <div id="legend">
-    <span><i style="background:#e5484d"></i>&lt; 5 km/h</span>
-    <span><i style="background:#f5a623"></i>5–15</span>
-    <span><i style="background:#30a46c"></i>&gt; 15</span>
-    <span><i style="background:#8b8d98"></i>n/a</span>
+    <span><i style="background:#ff453a"></i>&lt; 5 km/h</span>
+    <span><i style="background:#ff9f0a"></i>5–15</span>
+    <span><i style="background:#30d158"></i>&gt; 15</span>
+    <span><i style="background:#8e8e93"></i>n/a</span>
     <label class="stops-opt"><input type="checkbox" id="stops-toggle" checked> Stops</label>
   </div>
 

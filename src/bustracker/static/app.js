@@ -4,8 +4,10 @@
 'use strict';
 
 const $ = (id) => document.getElementById(id);
-const SPEED_COLOR = ['case', ['==', ['get', 'kph'], -1], '#8b8d98',
-  ['<', ['get', 'kph'], 5], '#e5484d', ['<', ['get', 'kph'], 15], '#f5a623', '#30a46c'];
+// Apple system colours: red / orange / green / grey
+const SPEED_COLOR = ['case', ['==', ['get', 'kph'], -1], '#8e8e93',
+  ['<', ['get', 'kph'], 5], '#ff453a', ['<', ['get', 'kph'], 15], '#ff9f0a', '#30d158'];
+const ACCENT = '#0a84ff';
 
 const map = new maplibregl.Map({
   container: 'map',
@@ -38,20 +40,18 @@ function paintBase() {
   if (!map.getLayer('base')) return;
   const d = isDark();
   // Dark mode: dim and desaturate the OSM raster tiles so buses and stops stand out.
-  map.setPaintProperty('base', 'raster-brightness-max', d ? 0.4 : 1);
-  map.setPaintProperty('base', 'raster-saturation', d ? -0.55 : 0);
-  map.setPaintProperty('base', 'raster-contrast', d ? 0.3 : 0);
-  map.setPaintProperty('stops', 'circle-stroke-color', d ? '#93c5fd' : '#334155');
-  map.setPaintProperty('stops', 'circle-color', d ? '#0f172a' : '#fff');
+  map.setPaintProperty('base', 'raster-brightness-max', d ? 0.34 : 1);
+  map.setPaintProperty('base', 'raster-saturation', d ? -0.7 : -0.25); // calmer map: the buses are the colour
+  map.setPaintProperty('base', 'raster-contrast', d ? 0.3 : 0.05);
+  map.setPaintProperty('stops', 'circle-stroke-color', d ? '#d1d1d6' : '#1d1d1f');
+  map.setPaintProperty('stops', 'circle-color', d ? '#000' : '#fff');
 }
 function setTheme(t) {
   document.documentElement.dataset.theme = t;
   try { localStorage.setItem('theme', t); } catch (_) { /* storage blocked */ }
-  $('theme').textContent = t === 'dark' ? '☀️' : '🌙';
-  const m = document.querySelector('meta[name=theme-color]'); if (m) m.content = t === 'dark' ? '#0f172a' : '#ffffff';
+  const m = document.querySelector('meta[name=theme-color]'); if (m) m.content = t === 'dark' ? '#000000' : '#f5f5f7';
   paintBase();
 }
-$('theme').textContent = isDark() ? '☀️' : '🌙';
 $('theme').onclick = () => setTheme(isDark() ? 'light' : 'dark');
 
 /* count-up animation for the headline numbers */
@@ -108,20 +108,17 @@ map.on('load', () => {
   for (const id of ['buses', 'route-line', 'route-stops', 'stops']) map.addSource(id, { type: 'geojson', data: empty });
 
   map.addLayer({ id: 'route-line', type: 'line', source: 'route-line',
-    paint: { 'line-color': '#0b6bcb', 'line-width': 4, 'line-opacity': .65 } });
+    paint: { 'line-color': ACCENT, 'line-width': 3.5, 'line-opacity': .9 } });
   map.addLayer({ id: 'stops', type: 'circle', source: 'stops', minzoom: 11,
     paint: { 'circle-radius': ['interpolate', ['linear'], ['zoom'], 11, 1.6, 13.5, 3.2, 17, 7], 'circle-color': '#fff',
-      'circle-stroke-color': '#334155', 'circle-stroke-width': ['interpolate', ['linear'], ['zoom'], 11, .6, 14, 1.5] } });
+      'circle-stroke-color': '#1d1d1f', 'circle-stroke-width': ['interpolate', ['linear'], ['zoom'], 11, .5, 14, 1.25] } });
   map.addLayer({ id: 'route-stops', type: 'circle', source: 'route-stops',
-    paint: { 'circle-radius': 5, 'circle-color': '#0b6bcb', 'circle-stroke-color': '#fff', 'circle-stroke-width': 2 } });
+    paint: { 'circle-radius': 4.5, 'circle-color': ACCENT, 'circle-stroke-color': '#fff', 'circle-stroke-width': 1.5 } });
   map.addLayer({ id: 'bus-sel', type: 'circle', source: 'buses', filter: ['==', ['get', 'id'], ''],
-    paint: { 'circle-radius': 17, 'circle-color': 'rgba(11,107,203,.18)', 'circle-stroke-color': '#0b6bcb', 'circle-stroke-width': 2 } });
-  map.addLayer({ id: 'bus-halo', type: 'circle', source: 'buses', maxzoom: 15,
-    paint: { 'circle-radius': ['interpolate', ['linear'], ['zoom'], 9, 7, 13, 15, 15, 20], 'circle-color': SPEED_COLOR,
-      'circle-opacity': .34, 'circle-blur': .9 } });
+    paint: { 'circle-radius': 14, 'circle-color': 'rgba(10,132,255,.14)', 'circle-stroke-color': ACCENT, 'circle-stroke-width': 1.5 } });
   map.addLayer({ id: 'bus-dot', type: 'circle', source: 'buses',
-    paint: { 'circle-radius': ['interpolate', ['linear'], ['zoom'], 9, 4, 13, 8, 17, 12], 'circle-color': SPEED_COLOR,
-      'circle-stroke-color': '#fff', 'circle-stroke-width': 1.5 } });
+    paint: { 'circle-radius': ['interpolate', ['linear'], ['zoom'], 9, 3.5, 13, 7, 17, 11], 'circle-color': SPEED_COLOR,
+      'circle-stroke-color': '#fff', 'circle-stroke-width': 1.25 } });
   map.addLayer({ id: 'bus-arrow', type: 'symbol', source: 'buses', minzoom: 11.5,
     layout: { 'icon-image': 'arrow', 'icon-rotate': ['get', 'bearing'], 'icon-rotation-alignment': 'map',
       'icon-allow-overlap': true, 'icon-ignore-placement': true,
@@ -190,7 +187,7 @@ function frame(t) {
   }
   src.setData({ type: 'FeatureCollection', features: feats });
   setNumber($('n-view'), inView);
-  if (selectedBus && map.getLayer('bus-sel')) map.setPaintProperty('bus-sel', 'circle-radius', 17 + 3 * Math.sin(t / 260));
+  if (selectedBus && map.getLayer('bus-sel')) map.setPaintProperty('bus-sel', 'circle-radius', 14 + 1.6 * Math.sin(t / 300));
 }
 
 /* ---------------------------------------------------------------- websocket */
@@ -294,12 +291,35 @@ function closePanel() {
 }
 $('close').onclick = closePanel;
 
+/* If the planner has a start and/or destination stop, show when THIS bus gets you there. */
+function tripOnBus(d) {
+  if (typeof PL === 'undefined' || !PL.to) return null;
+  const find = (p) => p && p.id != null ? d.upcoming.find((s) => s.stop_id === String(p.id)) : null;
+  const a = find(PL.from), b = find(PL.to);
+  const box = el('div', 'eta-sum');
+  const lines = [];
+  if (!b) {
+    box.appendChild(el('div', 'eta-lbl', 'Your trip'));
+    box.appendChild(el('div', 'eta-sub', `This bus doesn't reach ${PL.to.label} on its remaining route.`));
+    return box;
+  }
+  if (PL.from && !a) lines.push(`It has already passed ${PL.from.label}, so you can't board it there.`);
+  else if (a && b.eta_s <= a.eta_s) { box.appendChild(el('div', 'eta-lbl', 'Your trip')); box.appendChild(el('div', 'eta-sub', `This bus reaches ${PL.to.label} before ${PL.from.label}.`)); return box; }
+  box.appendChild(el('div', 'eta-lbl', a ? 'Your trip on this bus · tentative' : 'Tentative arrival'));
+  box.appendChild(el('div', 'eta-big', fmtClock(Date.now() / 1000 + b.eta_s)));
+  if (a) lines.push(`Board at ${PL.from.label} in ${fmtDur(a.eta_s)}`);
+  lines.push(`Reaches ${PL.to.label} in ${fmtDur(b.eta_s)}` + (b.eta_low_s != null ? ` (${fmtDur(b.eta_low_s)}–${fmtDur(b.eta_high_s)})` : ''));
+  if (a) lines.push(`Ride time ${fmtDur(b.eta_s - a.eta_s)}`);
+  for (const l of lines) box.appendChild(el('div', 'eta-sub', l));
+  return box;
+}
+
 async function selectBus(id) {
   closePanel(); selectedBus = id; openPanel();
   const token = ++panelToken;
   map.setFilter('bus-sel', ['==', ['get', 'id'], id]);
   const refresh = async () => {
-    const r = await fetch('/api/vehicles/' + encodeURIComponent(id));
+    const r = await fetch('/api/vehicles/' + encodeURIComponent(id) + '?stops=100');
     const d = r.ok ? await r.json() : null;
     if (token !== panelToken) return; // a newer selection superseded this response
     const body = document.createDocumentFragment();
@@ -311,8 +331,9 @@ async function selectBus(id) {
     ride.onclick = () => startTracking({ vid: id, routeName: d.route_name, headsign: d.headsign });
     body.appendChild(ride);
     if (!d.tracked) { body.appendChild(el('div', 'empty', 'No trip match – arrival predictions unavailable.')); $('panel-body').replaceChildren(body); return; }
+    const trip = tripOnBus(d); if (trip) body.appendChild(trip);
     const tb = el('table');
-    for (const s of d.upcoming) {
+    for (const s of d.upcoming.slice(0, 15)) {
       const tr = el('tr'); const td = el('td'); td.appendChild(document.createTextNode(s.name));
       td.appendChild(el('span', 'sn', (s.distance_m / 1000).toFixed(1) + ' km away')); tr.appendChild(td);
       tr.appendChild(etaCell(s.eta_s, s.eta_low_s, s.eta_high_s));

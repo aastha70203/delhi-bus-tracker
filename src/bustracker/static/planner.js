@@ -30,7 +30,7 @@ function toast(msg, kind = '') {
 }
 
 /* ---------------------------------------------------------------- map layers */
-const KIND_COLOR = ['match', ['get', 'kind'], 'board', '#0b6bcb', 'alight', '#e5484d', 'bus', '#1a7f4b', '#334155'];
+const KIND_COLOR = ['match', ['get', 'kind'], 'board', '#0a84ff', 'alight', '#ff453a', 'bus', '#30d158', '#334155'];
 map.on('load', () => {
   const empty = { type: 'FeatureCollection', features: [] };
   for (const id of ['plan-line', 'plan-walk', 'plan-stops', 'finder-line']) map.addSource(id, { type: 'geojson', data: empty });
@@ -39,7 +39,7 @@ map.on('load', () => {
   map.addLayer({ id: 'plan-walk', type: 'line', source: 'plan-walk',
     paint: { 'line-color': '#64748b', 'line-width': 3, 'line-dasharray': [1.5, 1.5] } }, 'bus-sel');
   map.addLayer({ id: 'plan-line', type: 'line', source: 'plan-line',
-    paint: { 'line-color': '#0b6bcb', 'line-width': 6, 'line-opacity': 0.8 } }, 'bus-sel');
+    paint: { 'line-color': '#0a84ff', 'line-width': 5, 'line-opacity': 0.9 } }, 'bus-sel');
   map.addLayer({ id: 'plan-stops', type: 'circle', source: 'plan-stops',
     paint: { 'circle-radius': ['match', ['get', 'kind'], 'stop', 3.5, 7], 'circle-color': KIND_COLOR,
       'circle-stroke-color': '#fff', 'circle-stroke-width': 2 } }, 'bus-sel');
@@ -138,7 +138,7 @@ function setPoint(kind, p, { fit = true } = {}) {
   $(`pl-${kind}`).value = p.label;
   let mk = PL.markers[kind];
   if (!mk) {
-    mk = new maplibregl.Marker({ color: kind === 'from' ? '#1a7f4b' : '#e5484d' });
+    mk = new maplibregl.Marker({ color: kind === 'from' ? '#30d158' : '#ff453a' });
     PL.markers[kind] = mk;
   }
   mk.setLngLat([p.lon, p.lat]).addTo(map);
@@ -286,8 +286,10 @@ function renderResults(res, silent) {
       + (res.walk_only.faster_than_bus ? ' — faster than the bus' : '') }));
   }
   for (const n of res.notes) kids.push(h('div', { class: 'note warn', text: n }));
+  if (res.options.length) kids.push(h('div', { id: 'pl-eta', class: 'eta-sum', 'aria-live': 'polite' }));
   for (const o of res.options) kids.push(optionCard(o, res));
   box.replaceChildren(...kids);
+  updateEta(res.options.find((x) => x.key === PL.selKey) || res.options[0]);
   if (!silent && res.options.length && !PL.selKey) showOption(res.options[0]);
 }
 
@@ -318,7 +320,23 @@ function optionCard(o, res) {
 function showOption(o) {
   PL.selKey = o.key;
   for (const c of document.querySelectorAll('#pl-results .card')) c.classList.toggle('sel', c.dataset.key === o.key);
+  updateEta(o);
   drawOption(o, true);
+}
+/* "Reach <destination> by HH:MM" for the selected bus: total time and the likely range. */
+function updateEta(o) {
+  const box = $('pl-eta');
+  if (!box || !o || !PL.to) return;
+  const walk = o.board.walk_s + o.alight.walk_s;
+  const lo = walk + o.wait_s + o.ride_low_s, hi = walk + o.wait_s + o.ride_high_s;
+  box.replaceChildren(
+    h('div', { class: 'eta-lbl', text: `Bus ${o.route_name} · tentative arrival` }),
+    h('div', { class: 'eta-big', text: `${fmtClock(o.arrive_ts)}${o.estimate ? ' (est.)' : ''}` }),
+    h('div', { class: 'eta-sub', text: `${fmtDur(o.total_s)} to reach ${PL.to.label}` }),
+    h('div', { class: 'eta-sub', text: `Likely between ${fmtClock(o.arrive_ts + lo - o.total_s)} and ${fmtClock(o.arrive_ts + hi - o.total_s)}` }),
+    h('div', { class: 'eta-parts' },
+      h('span', { text: `🚶 ${fmtDur(o.board.walk_s)}` }), h('span', { text: `⏳ wait ${fmtDur(o.wait_s)}` }),
+      h('span', { text: `🚌 ride ${fmtDur(o.ride_s)}` }), h('span', { text: `🚶 ${fmtDur(o.alight.walk_s)}` })));
 }
 function drawOption(o, fit) {
   if (!o) return;
@@ -336,7 +354,7 @@ setInterval(() => {
 }, 20000);
 
 /* ---------------------------------------------------------------- bus finder */
-const DIR_COLORS = ['#0b6bcb', '#d9480f'];
+const DIR_COLORS = ['#0a84ff', '#ff9f0a'];
 async function showRoute(key) {
   const box = $('fd-results');
   if (!key) return;
