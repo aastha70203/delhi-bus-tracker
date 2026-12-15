@@ -13,17 +13,23 @@ pinned: false
 **Live demo: <https://delhi-bus-tracker.onrender.com>** &nbsp;(free hosting: the first visit after a quiet spell can take
 about a minute to wake up, and a few more minutes to load the route data)
 
-Real-time bus positions for Delhi on a live map, with predicted arrival times at every stop.
+Real-time bus positions for Delhi on a live map, a trip planner (with one-change journeys and approximate fares), and
+predicted arrival times at every stop.
 
-![Live buses (coloured by speed) and bus stops across Delhi](docs/screenshot-map.png)
+![Live buses coloured by speed, with every bus stop (dark theme)](docs/screenshot-map.png)
 
-*About 3,000 real buses from the Delhi Transport Stack feed, coloured by speed, with every bus stop (white dots).
-The screenshot was taken without the street-map tiles, so the buses and stops themselves trace the road network.*
+*Live view: ~3,000 real buses from the Delhi Transport Stack feed, coloured by speed (red slow, amber, green moving),
+with every bus stop as a small dot. Screenshots use a flat background instead of street-map tiles; the live site shows
+OpenStreetMap.*
 
-![Trip planner: pick two bus stops and see the live bus to take](docs/screenshot-planner.png)
+![Trip planner: a one-change journey with arrival window and total fare](docs/screenshot-planner.png)
 
-*Trip planner: choose a boarding and a destination stop, and get the next live buses with wait, ride time and a
-"Track this bus" mode.*
+*Trip planner: pick two bus stops. With no direct bus, it finds a journey with one change, shows the arrival time and
+likely window, the steps for each bus, and the total fare in the corner.*
+
+<img src="docs/screenshot-phone.png" alt="The planner on a phone" width="300">
+
+*The same app on a phone: a bottom sheet with the results, and the fare just above it.*
 
 It ingests the [Delhi Open Transit Data](https://otd.delhi.gov.in/) **GTFS-realtime** feed, indexes vehicles
 with **H3**, fans position updates out to browsers over **WebSockets** (each client only receives what is in
@@ -43,22 +49,24 @@ agency (a GTFS zip + a stream of positions), so every component is exercised end
 ```
 
 ## Features for riders
-* **Trip planner** – enter a start and destination (type a place or stop and press Enter, use 📍 *my location*, pick on the
-  map, or drag the pins) and choose **Leave now** or **Leave at** a time in the next 48 h. You get door-to-door options:
-  walk → wait → ride → walk, with arrival time and a ride-time range. *Leave now* uses the buses actually approaching the
+* **Trip planner** – enter a start and destination (type a stop name, use *my location* for the nearest stops, or pick a stop on
+  the map) and choose **Leave now** or **Leave at** a time in the next 48 h. You get door-to-door options:
+  walk → wait → ride → walk, with arrival time and a likely window. *Leave now* uses the buses actually approaching the
   stop (and only the ones you can reach after walking there); a future time uses the historical pace for that hour and a
   headway-based wait, and is labelled as an estimate. Optionally restrict to one **bus number**.
   Each result shows the arrival time and likely window and an **approximate fare** (published DTC distance slabs, non-AC
   and AC; the feed itself has no fares). **No direct bus?** It searches journeys with **one change** (bus A, then bus B
-  from the same or a nearby stop) and times the second bus from when the first arrives.
-* **Find a bus** – type a bus number (partial is fine: `411` finds 411UP, 411DOWN…) to see both directions on the map and every live bus on it; **📍 Which bus am I
-  on?** finds the bus nearest your GPS position.
+  from the same or a nearby stop) and times the second bus from when the first arrives. The **total fare** for the
+  selected trip is shown in the bottom-right corner.
+* **Find a bus** – type a bus number (partial is fine: `411` finds 411UP, 411DOWN…) to see the route on the map and
+  every live bus on it; **Which bus am I on?** finds the bus nearest your GPS position.
 * **Live trip tracking** – tap *Track this bus* (from the planner, the finder, or any bus on the map: *I'm on this bus*).
   Choose where you're getting off and the tracker shows a countdown, stops remaining and progress, follows the bus on the
   map, and keeps you informed: a **progress update every 30 s / 1 / 2 / 5 min** (or off) plus alerts at *3 stops to go*,
   *your stop is next*, *get off now*, *you may have passed it*, and *lost contact with the bus*. Alerts appear in-app and,
   if you allow them, as **browser notifications**, optional **voice**, and vibration. Tracking resumes after a reload.
-  The screen is kept awake while tracking where the browser supports it.
+  The screen is kept awake while tracking where the browser supports it. Tap any bus on the map for its route,
+  its next stops and when it reaches your From and To stops.
 
 > **Background limits (honest):** updates are produced by the open page. Phones may throttle or suspend a page that is in
 > the background or locked; the wake-lock helps, but true background push (service worker + a push server) is not built
@@ -114,15 +122,19 @@ Live mode needs two things from the [Delhi Transport Stack](https://delhi.transp
    * `static_status` `ready`; `static_error` / `feed.last_error` explain failures (bad key → *HTTP 401/403*, a login page
      instead of a zip, etc.).
 
-Built for real-world feeds: the loader streams the big GTFS tables through SQLite (≈60 MB peak for 1.1 M stop-times, so it
+Built for real-world feeds: the loader streams the big GTFS tables through SQLite (≈80 MB peak for the 1.9 M stop-times of the real Delhi feed, so it
 fits Render's free 512 MB); buses without a `trip_id` are matched to their route's shape by position and heading;
 millisecond timestamps are normalised; `/readyz` reports *degraded* rather than failing if the portal is down at boot.
 
-> ⚠️ **Not yet verified against the real portal.** It wasn't reachable from the environment this project was built in.
-> The live path is covered by tests against a mocked portal (HTTP feed + static zip, with and without trip ids, millisecond
-> timestamps, bad static file) but the first run on real data may still need adjustment — send `/api/stats` if it does.
-> DTC coverage in the feed isn't something I could confirm; check what the portal currently publishes. Review the
-> portal's terms of use for attribution and rate limits.
+> **Verified on real data.** The live demo runs on the real Delhi feed: ~3,000–4,000 buses per poll, 6,862 stops,
+> 2,574 routes. A replay of real positions showed 80 % of buses within 120 m of their route's shape (median 9 m).
+> The static data's licence forbids public redistribution, which is why it lives in a private repo (see above).
+> Review the portal's terms of use for attribution and rate limits; the map credits "Bus data: Delhi Transport Stack
+> (DTC / DoT)".
+
+**Fares.** The feed contains no fares, so the app shows an *approximate* range from the published DTC distance slabs
+(non-AC ₹5/10/15 at 4/10 km; AC ₹10/15/20/25 at 4/8/12 km). It shows both because the data doesn't say which buses
+are AC. Treat it as a guide, not the price you will be charged.
 
 ## Deploy
 
@@ -188,7 +200,7 @@ All front-end assets (including MapLibre) are vendored – no third-party CDN at
   shrunk towards 1 when evidence is thin, and fades with age.
 * Output: ETA plus an ~80 % interval. Dwell time is not modelled separately – it is already inside observed pace.
 * **Self-measured accuracy:** the pipeline records its own next-stop predictions and scores them when the bus
-  actually arrives → `bt_eta_abs_error_seconds` histogram and `/api/stats` (`eta_accuracy`), shown in the UI header.
+  actually arrives → `bt_eta_abs_error_seconds` histogram and `/api/stats` (`eta_accuracy`).
 
 ## Measured results
 
@@ -222,11 +234,13 @@ small machine, so this is conservative for the server but not a substitute for t
 | `GET /api/vehicles/{id}` | route, headsign, trip progress, next stops with ETA ± range, shape |
 | `GET /api/stops?bbox=w,s,e,n` | stops in a viewport |
 | `GET /api/stops/{id}/arrivals` | approaching buses sorted by ETA |
-| `GET /api/plan?from=lat,lon&to=lat,lon&depart=now\|<unix>&route=101` | door-to-door options (direct buses; one-change journeys when there is no direct bus): walk/wait/ride/walk, arrival time, shape |
+| `GET /api/plan?from=lat,lon&to=lat,lon&depart=now\|<unix>&route=101` | door-to-door options (direct buses; one-change journeys when there is no direct bus): walk/wait/ride/walk, arrival time, approximate fare, shape (`legs` for one-change journeys) |
 | `GET /api/track/{vehicle_id}?dest=STOP_ID` | rider's view of one bus: next stop, destination ETA/stops away/status, progress |
-| `GET /api/routes/{id or number}` | both directions of a bus number: shape, stops, live buses |
+| `GET /api/routes/{id or number}` | a route: shape, stops, live buses |
+| `GET /api/routes/search?q=411` | routes matching a partial bus number, with how many buses are live on each |
 | `GET /api/stops/search?q=` | stop-name search |
-| `GET /api/routes`, `/api/stats` | routes; feed age, model size, live ETA accuracy |
+| `GET /api/stops/all` | every stop as compact `[id, name, lat, lon]` rows (cached) |
+| `GET /api/routes`, `/api/stats` | routes; feed age, model size, live ETA accuracy, static-data status |
 | `WS /ws` | `{"op":"sub","bbox":[w,s,e,n],"routes":["R101"]}` → `{"t":"s",…}` snapshot, then `{"t":"d","v":[rows],"r":[removed ids]}` deltas; `{"op":"ping"}` → `{"t":"pong"}` |
 
 ## Configuration
@@ -235,20 +249,23 @@ Redis, limits, CORS, geo bounding box).
 
 ## Development
 ```bash
-make test        # 71 tests: geometry, GTFS-rt parsing, loader, ETA maths, pipeline, planner/tracker, hub, API+WebSocket, Redis bus
+make test        # 87 tests: geometry, GTFS-rt parsing, loader, ETA maths, pipeline, planner/tracker, hub, API+WebSocket, Redis bus
 make lint
 make backtest    # ETA vs baseline
 make loadtest    # needs a running server
 node scripts/e2e_ui.js   # headless-browser test of planner + tracker (needs `playwright`; tiles/geocoder stubbed)
 ```
-Layout: `src/bustracker/{feed,bus,pipeline,state,geo,hub,eta,gtfs_static,simulator,app,cli}.py`,
-UI in `src/bustracker/static/`.
+Layout: `src/bustracker/{feed,bus,pipeline,state,geo,hub,eta,planner,gtfs_static,simulator,app,cli}.py`,
+UI in `src/bustracker/static/` (MapLibre, vanilla JS, no build step).
 
 ## Known limitations / roadmap
 * **Planner handles at most one change of bus** (shown only when no direct bus exists) and walking is straight-line × a detour factor, not a pedestrian router.
   From/To accept **bus stops only** (search by name, stops near the map centre, stops nearest to you, or a map click that
   snaps to the nearest stop), so every trip starts and ends at a real stop. Arbitrary addresses are not supported.
-* **Background alerts:** real push notifications when the page is closed need a service worker + push server.
+* **Background alerts:** real push notifications when the page is closed need a service worker + push server. The site
+  has an *Add to Home Screen* icon; a store-ready app (offline shell, native alerts) is not built yet.
+* **Fares are estimates** (see above) until the portal publishes a fare table.
+* On Render's free plan the ETA model's learning is lost on restart (no persistent disk) and the app sleeps when idle.
 * Future-time "wait" is an estimate from headway, since there are no live buses for the future; with a real feed, blend in
   the static `stop_times.txt` schedule.
 * **No real-data accuracy figure yet.** Next step: record a week of the live feed and replay it through the

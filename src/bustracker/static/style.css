@@ -304,5 +304,7 @@ body:has(#panel:not([hidden])) #fare{right:calc(364px + var(--safe-r))}
 @media (max-width:700px){
   #fare{right:calc(8px + var(--safe-r));bottom:calc(16px + var(--safe-b) + var(--sheet-px,0px) + var(--tracker-h));padding:9px 14px 8px;max-width:calc(100vw - 16px)}
   body:has(#panel:not([hidden])) #fare{right:calc(8px + var(--safe-r))}
-  .fare-big{font-size:32px}
+  .fare-big{font-size:30px}
+  .fare-sub{display:none}
+  #fare{max-width:none;width:auto}
 }

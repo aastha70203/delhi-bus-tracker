@@ -296,6 +296,7 @@ function renderResults(res, silent) {
   for (const o of res.options) kids.push(optionCard(o, res));
   box.replaceChildren(...kids);
   if (!silent && res.options.length && !PL.selKey) showOption(res.options[0]);
+  if (!silent && matchMedia('(max-width: 700px)').matches) box.scrollIntoView({ block: 'start', behavior: 'smooth' }); // phones: jump to the results
   updateFare();
 }
 
@@ -357,7 +358,7 @@ function updateFare() {
   $('fare-big').textContent = f.non_ac === f.ac ? inr(f.ac) : `${inr(f.non_ac)} – ${inr(f.ac)}`;
   $('fare-sub').textContent = (legs.length > 1
     ? `${legs.length} buses: ` + legs.map((l) => `${l.route_name} ${l.fare.non_ac === l.fare.ac ? inr(l.fare.ac) : inr(l.fare.non_ac) + '–' + inr(l.fare.ac)}`).join(' + ')
-    : `Bus ${o.route_name}`) + ' · non-AC – AC, approx.';
+    : `Bus ${o.route_name}`) + ' · non-AC – AC';
 }
 
 function showOption(o) {
