@@ -18,8 +18,11 @@ const map = new maplibregl.Map({
     sources: {
       base: {
         type: 'raster', tileSize: 256, maxzoom: 19,
-        tiles: ['a', 'b', 'c', 'd'].map((s) => `https://${s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}.png`),
-        attribution: '© OpenStreetMap contributors © CARTO',
+        // OpenStreetMap's public tile server needs no key but has a usage policy
+        // (https://operations.osmfoundation.org/policies/tiles/): fine for demos; use your own tile
+        // provider (MapTiler, Stadia, self-hosted) for production traffic.
+        tiles: ['https://tile.openstreetmap.org/{z}/{x}/{y}.png'],
+        attribution: '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
       },
     },
     layers: [{ id: 'base', type: 'raster', source: 'base' }],

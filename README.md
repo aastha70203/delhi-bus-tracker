@@ -75,7 +75,7 @@ Free Spaces sleep when idle and the ETA model is re-trained on wake (simulator m
 
 The container runs as a non-root user, has a `HEALTHCHECK`, honours `$PORT`, serves liveness at `/healthz`,
 readiness at `/readyz` (503 until the first batch is processed) and Prometheus metrics at `/metrics`.
-All front-end assets (including MapLibre) are vendored – no third-party CDN at runtime other than map tiles.
+All front-end assets (including MapLibre) are vendored – no third-party CDN at runtime other than map tiles (OpenStreetMap).
 
 > The Dockerfile/compose/Render/Fly files are written but the image **was not built in the authoring sandbox**
 > (no Docker daemon). What was verified: a clean wheel build + install runs `bustracker serve` and serves all
@@ -178,6 +178,6 @@ UI in `src/bustracker/static/`.
 * History lives in SQLite per replica; for multi-region or long retention use Postgres/Timescale.
 * The static feed is loaded into memory during import; very large feeds may need a streaming/sorted approach.
 * No REST authentication/rate limiting – put it behind a gateway (nginx/Cloudflare) for public deployment.
-* Simulated routes are smooth curves between landmarks, not road-snapped. Basemap tiles come from CARTO's free
-  tier; swap in your own tile source for production traffic.
+* Simulated routes are smooth curves between landmarks, not road-snapped. Basemap tiles come from OpenStreetMap's public
+  tile server (no key, but a usage policy applies); swap in your own tile provider for production traffic.
 * Consume the GTFS-rt **TripUpdates** feed (when available) to blend agency predictions with the model.
