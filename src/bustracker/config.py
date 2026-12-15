@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 DEFAULT_VP_URL = (
-    "https://delhi.transportstack.in/api/dataset/otd/get-file"
+    "https://dts-backend.transportstack.in/api/dataset/otd/get-file"
     "?agency=delhi-buses&category=realtime_gtfs&filename=VehiclePositions.pb"
 )
 
