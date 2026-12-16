@@ -150,7 +150,7 @@ def test_one_change_journey_offered_when_no_direct_bus(static, live):
     assert l2["board_ts"] >= l1["board_ts"] + l1["ride_s"] - 2  # cannot board bus 2 before bus 1 arrives
     assert o["arrive_ts"] == pytest.approx(ts + o["total_s"], abs=2)
     assert o["board"] == l1["board"] and o["alight"] == l2["alight"]
-    assert o["shape"] == l1["shape"] + l2["shape"]
+    assert l1["shape"] and l2["shape"] and "shape" not in o  # each bus carries its own line; no duplicate
 
 
 def test_direct_options_are_marked_and_suppress_transfers(static, live):

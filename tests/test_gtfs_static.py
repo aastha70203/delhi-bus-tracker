@@ -130,3 +130,55 @@ def test_route_search_matches_numbers_the_way_riders_type_them(static):
     # a shorter number must not pull in a longer one ("1" is not "10x")
     for r in static.routes_for_number(name[:1]):
         assert not r["short_name"][1:2].isdigit()
+
+
+def test_prebuilt_sibling_url():
+    from bustracker.app import prebuilt_sibling
+
+    gh = "github-file:me/data@main/data/"
+    assert prebuilt_sibling(gh + "feed.zip") == gh + "static.sqlite.gz"
+    assert prebuilt_sibling("https://h.example/a/b/feed.zip?x=1") == "https://h.example/a/b/static.sqlite.gz"
+    assert prebuilt_sibling("github:me/data@v1/feed.zip") is None  # release asset: no sibling concept
+    assert prebuilt_sibling("https://h.example/static.sqlite.gz") is None  # already a database
+    assert prebuilt_sibling(None) is None
+
+
+def test_startup_prefers_prebuilt_and_falls_back_to_zip(static, net, tmp_path, monkeypatch):
+    import asyncio
+
+    from bustracker.app import Runtime
+    from bustracker.config import Settings
+    from bustracker.gtfs_static import export_prebuilt_db
+    from bustracker.simulator import write_gtfs_zip
+
+    gz, zp = tmp_path / "pre.sqlite.gz", tmp_path / "feed.zip"
+    export_prebuilt_db(static.db_path, gz)
+    write_gtfs_zip(net, zp)
+    calls = []
+
+    async def run(prebuilt_ok):
+        s = Settings(mode="live", otd_api_key="k", data_dir=tmp_path / ("a" if prebuilt_ok else "b"),
+                     gtfs_static_url="https://h.example/d/feed.zip")
+        rt = Runtime(s)
+
+        async def fake_download(url=None):
+            calls.append(url)
+            if url and url.endswith("static.sqlite.gz"):
+                if not prebuilt_ok:
+                    raise RuntimeError("404")
+                copy = tmp_path / "copy.gz"
+                copy.write_bytes(gz.read_bytes())
+                return copy
+            return zp
+
+        monkeypatch.setattr(rt, "_download_static", fake_download)
+        await rt.prepare_static()
+        return rt.static
+
+    ok = asyncio.run(run(True))
+    assert ok is not None and ok.counts()["routes"] == static.counts()["routes"]
+    assert calls == ["https://h.example/d/static.sqlite.gz"]  # the zip was never downloaded
+    calls.clear()
+    fallback = asyncio.run(run(False))
+    assert fallback is not None and fallback.counts()["routes"] == static.counts()["routes"]
+    assert calls == ["https://h.example/d/static.sqlite.gz", None]  # tried the database, then the zip

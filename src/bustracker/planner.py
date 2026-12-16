@@ -63,6 +63,19 @@ def _fare_json(*ride_m: float) -> dict:
     return {"non_ac": sum(f[0] for f in fares), "ac": sum(f[1] for f in fares), "approx": True}
 
 
+def _shape(pattern, start: float, end: float, min_gap_deg: float = 1.5e-4) -> list[list[float]]:
+    """The ride's polyline for the map, thinned so points are >= ~15 m apart (long routes carry thousands of
+    points the screen cannot show; this keeps responses small on slow mobile connections)."""
+    out: list[list[float]] = []
+    last = None
+    pts = pattern.line.slice(start, end)
+    for i, (la, lo) in enumerate(pts):
+        if last is None or i == len(pts) - 1 or (la - last[0]) ** 2 + (lo - last[1]) ** 2 >= min_gap_deg**2:
+            out.append([round(lo, 5), round(la, 5)])
+            last = (la, lo)
+    return out
+
+
 def _walk_s(straight_m: float) -> float:
     return straight_m * DETOUR_FACTOR / WALK_SPEED_MPS
 
@@ -135,7 +148,7 @@ def _leg_json(static, pattern, pid: int, t: dict, board: dict, alight: dict, o_d
         "ride_m": round(d_dist - o_dist),
         "fare": _fare_json(d_dist - o_dist),
         "board_ts": int(t["board_ts"]),
-        "shape": [[round(lo, 5), round(la, 5)] for la, lo in pattern.line.slice(o_dist, d_dist)],
+        "shape": _shape(pattern, o_dist, d_dist),
     }
 
 
@@ -232,7 +245,6 @@ def _transfer_options(pipe: Pipeline, static, o_spots, d_spots, stops_by_id: dic
                 "total_s": round(total_s),
                 "board_ts": leg1["board_ts"],
                 "arrive_ts": int(depart + total_s),
-                "shape": leg1["shape"] + leg2["shape"],
             }
         )
     out.sort(key=lambda x: (x["arrive_ts"], not x["live"]))
@@ -341,7 +353,7 @@ def plan(
                 "total_s": round(total_s),
                 "board_ts": int(board_ts),
                 "arrive_ts": int(depart + total_s),
-                "shape": [[round(lo, 5), round(la, 5)] for la, lo in pattern.line.slice(o.dist, d.dist)],
+                "shape": _shape(pattern, o.dist, d.dist),
             }
         )
     # best arrival first; among equals prefer options with a real bus on the way

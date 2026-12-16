@@ -113,13 +113,10 @@ for (const r of document.querySelectorAll('input[name=when]')) {
 
 /* ---- places: bus stops only. Type to search, focus an empty field for stops near the map centre,
    📍 lists the stops nearest to you, 🗺 snaps a map click to the nearest stop. */
-let ALLSTOPS = null; // [[id, name, lat, lon], ...] from /api/stops/all (compact, cached)
+let ALLSTOPS = null, LOWER = null; // LOWER: lower-cased names, computed once for fast typing // [[id, name, lat, lon], ...] from /api/stops/all (compact, cached)
 async function loadAllStops() {
   if (ALLSTOPS) return ALLSTOPS;
-  try {
-    const r = await fetch('/api/stops/all');
-    if (r.ok) { const { stops } = await r.json(); if (stops.length) ALLSTOPS = stops; }
-  } catch (_) { /* offline or still loading */ }
+  try { ALLSTOPS = await fetchAllStops(); LOWER = ALLSTOPS.map((s) => s[1].toLowerCase()); } catch (_) { /* offline or still loading */ }
   return ALLSTOPS;
 }
 const distM = (aLat, aLon, bLat, bLon) => {
@@ -133,8 +130,8 @@ function nearestStops(all, at, n = 8, maxM = 1500) {
 function searchStops(all, q, at, n = 8) {
   const words = q.toLowerCase().split(/\s+/).filter(Boolean);
   const hits = [];
-  for (const s of all) {
-    const name = s[1].toLowerCase();
+  for (let i = 0; i < all.length; i++) {
+    const s = all[i], name = LOWER ? LOWER[i] : s[1].toLowerCase();
     if (words.every((w) => name.includes(w))) hits.push({ ...toPlace(s, at), starts: name.startsWith(words[0]) ? 0 : 1 });
   }
   return hits.sort((a, b) => a.starts - b.starts || a.d - b.d).slice(0, n);
@@ -171,13 +168,15 @@ function showStopList(kind, items, heading) {
 function wirePlaceField(kind) {
   const input = $(`pl-${kind}`), sug = $(`pl-${kind}-sug`);
   const hide = () => { sug.hidden = true; sug.replaceChildren(); };
+  let retryTimer;
   const refresh = async () => {
     const q = input.value.trim();
     const all = await loadAllStops();
-    if (!all) {
-      sug.replaceChildren(h('li', { class: 'none', text: 'Bus stops are still loading — try again in a moment.' }));
-      sug.hidden = false; return;
+    if (!all) {  // the server loads the route data in the background after it wakes up; keep trying by ourselves
+      sug.replaceChildren(h('li', { class: 'none', text: 'Loading Delhi bus stops… this list fills in by itself.' }));
+      sug.hidden = false; clearTimeout(retryTimer); retryTimer = setTimeout(() => document.activeElement === input && refresh(), 3000); return;
     }
+    clearTimeout(retryTimer);
     const at = mapCentre();
     if (q.length === 0) return void showStopList(kind, nearestStops(all, at, 8, 4000), 'Bus stops near the map centre');
     const found = searchStops(all, q, at);
@@ -384,7 +383,7 @@ function drawOption(o, fit) {
     setSrc('plan-line', FC([line(o.shape)]));
     setSrc('plan-stops', FC([pt(o.board.lon, o.board.lat, { kind: 'board' }), pt(o.alight.lon, o.alight.lat, { kind: 'alight' })]));
   }
-  if (fit) fitTo([...o.shape, ...(PL.from ? [[PL.from.lon, PL.from.lat]] : []), ...(PL.to ? [[PL.to.lon, PL.to.lat]] : [])]);
+  if (fit) fitTo([...(o.legs ? o.legs.flatMap((l) => l.shape) : o.shape), ...(PL.from ? [[PL.from.lon, PL.from.lat]] : []), ...(PL.to ? [[PL.to.lon, PL.to.lat]] : [])]);
 }
 // "Leave now" results go stale quickly: refresh every 20 s while the planner is open.
 setInterval(() => {

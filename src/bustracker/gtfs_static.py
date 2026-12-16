@@ -58,6 +58,25 @@ def _rows(zf: zipfile.ZipFile, name: str):
     return csv.DictReader(io.TextIOWrapper(zf.open(info), encoding="utf-8-sig", newline=""))
 
 
+def _columns(zf: zipfile.ZipFile, name: str, *cols: str):
+    """Rows of a big table as plain tuples of just the wanted columns (about twice as fast as DictReader)."""
+    try:
+        info = zf.getinfo(name)
+    except KeyError:
+        return
+    reader = csv.reader(io.TextIOWrapper(zf.open(info), encoding="utf-8-sig", newline=""))
+    header = [h.strip() for h in next(reader, [])]
+    try:
+        idx = [header.index(c) for c in cols]
+    except ValueError:
+        return
+    for row in reader:
+        try:
+            yield tuple(row[i] for i in idx)
+        except IndexError:
+            continue
+
+
 def _batched(it, n=50_000):
     batch = []
     for row in it:
@@ -112,22 +131,18 @@ def _load(zip_path, db_path: Path, tmp: Path, work_path: Path) -> dict[str, int]
             trips[r["trip_id"]] = (r["route_id"], r.get("shape_id") or None, r.get("trip_headsign", ""))
 
         def shape_rows():
-            for r in _rows(zf, "shapes.txt") or []:
+            cols = ("shape_id", "shape_pt_sequence", "shape_pt_lat", "shape_pt_lon")
+            for sid, seq, lat, lon in _columns(zf, "shapes.txt", *cols):
                 try:
-                    yield (
-                        r["shape_id"],
-                        int(r["shape_pt_sequence"]),
-                        float(r["shape_pt_lat"]),
-                        float(r["shape_pt_lon"]),
-                    )
-                except (KeyError, ValueError):
+                    yield (sid, int(seq), float(lat), float(lon))
+                except ValueError:
                     continue
 
         def stop_time_rows():
-            for r in _rows(zf, "stop_times.txt") or []:
+            for trip_id, seq, stop_id in _columns(zf, "stop_times.txt", "trip_id", "stop_sequence", "stop_id"):
                 try:
-                    yield (r["trip_id"], int(r["stop_sequence"]), r["stop_id"])
-                except (KeyError, ValueError):
+                    yield (trip_id, int(seq), stop_id)
+                except ValueError:
                     continue
 
         for batch in _batched(shape_rows()):

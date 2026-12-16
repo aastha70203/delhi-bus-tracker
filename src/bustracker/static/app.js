@@ -179,13 +179,17 @@ map.on('load', () => {
   loadRoutes(); loadStops(); connect(); requestAnimationFrame(frame);
 });
 
-let lastDraw = 0, inView = 0;
+/* Animation loop. Re-sending every bus to the map renderer is the most expensive thing the page does, so it is
+ * adaptive: it measures what a redraw costs and spaces redraws so drawing never takes more than ~15 % of the main
+ * thread (the planner, typing and taps stay responsive even with thousands of buses). Feature objects are reused. */
+let lastDraw = 0, inView = 0, drawCost = 0, drawGap = 100;
 function frame(t) {
   requestAnimationFrame(frame);
-  if (t - lastDraw < 50) return; // ~20 fps is plenty for gliding dots
+  if (document.hidden || t - lastDraw < drawGap) return;
   lastDraw = t;
   const src = map.getSource('buses'); if (!src) return;
-  const now = performance.now(), feats = [], bounds = map.getBounds();
+  const t0 = performance.now(), now = t0, feats = [], bb = map.getBounds();
+  const w = bb.getWest(), e = bb.getEast(), s = bb.getSouth(), n = bb.getNorth();
   inView = 0;
   for (const [id, b] of buses) {
     if (now - b.seen > 150000) { buses.delete(id); continue; }
@@ -193,13 +197,18 @@ function frame(t) {
     b.lat = b.fromLat + (b.toLat - b.fromLat) * p;
     b.lon = b.fromLon + (b.toLon - b.fromLon) * p;
     if (routeFilter && b.route !== routeFilter) continue;
-    if (bounds.contains([b.lon, b.lat])) inView++;
-    feats.push({ type: 'Feature', geometry: { type: 'Point', coordinates: [b.lon, b.lat] },
-      properties: { id, bearing: b.bearing, kph: b.kph, route: b.route || '' } });
+    if (b.lon >= w && b.lon <= e && b.lat >= s && b.lat <= n) inView++;
+    let f = b.f;
+    if (!f) f = b.f = { type: 'Feature', geometry: { type: 'Point', coordinates: [0, 0] }, properties: { id, bearing: 0, kph: 0, route: '' } };
+    f.geometry.coordinates[0] = b.lon; f.geometry.coordinates[1] = b.lat;
+    f.properties.bearing = b.bearing; f.properties.kph = b.kph; f.properties.route = b.route || '';
+    feats.push(f);
   }
   src.setData({ type: 'FeatureCollection', features: feats });
   setNumber($('n-view'), inView);
   if (selectedBus && map.getLayer('bus-sel')) map.setPaintProperty('bus-sel', 'circle-radius', 14 + 1.6 * Math.sin(t / 300));
+  drawCost = drawCost ? 0.7 * drawCost + 0.3 * (performance.now() - t0) : performance.now() - t0;
+  drawGap = Math.min(700, Math.max(100, drawCost * 6));
 }
 
 /* ---------------------------------------------------------------- websocket */
@@ -251,22 +260,24 @@ function onViewChange() {
 }
 // All stops are loaded once (compact, gzipped) and drawn as a single layer. The static data loads
 // in the background on the server, so retry until it is there.
-let stopsLoaded = false;
+let stopsLoaded = false, stopsPromise = null;
+// One download + parse of the stop list, shared by the map layer and the planner (it used to happen twice).
+function fetchAllStops() {
+  if (!stopsPromise) stopsPromise = fetch('/api/stops/all').then((r) => (r.ok ? r.json() : null))
+    .then((d) => { if (!d || !d.stops.length) throw new Error('stops not ready'); return d.stops; })
+    .catch((err) => { stopsPromise = null; throw err; });
+  return stopsPromise;
+}
 async function loadStops(attempt = 0) {
   if (stopsLoaded) return;
   try {
-    const r = await fetch('/api/stops/all');
-    if (r.ok) {
-      const { stops } = await r.json();
-      if (stops.length) {
-        stopsLoaded = true;
-        map.getSource('stops').setData({ type: 'FeatureCollection', features: stops.map((s) => ({
-          type: 'Feature', geometry: { type: 'Point', coordinates: [s[3], s[2]] }, properties: { id: s[0], name: s[1] } })) });
-        return;
-      }
-    }
-  } catch (_) { /* retry below */ }
-  if (attempt < 40) setTimeout(() => loadStops(attempt + 1), 5000);
+    const stops = await fetchAllStops();
+    stopsLoaded = true;
+    map.getSource('stops').setData({ type: 'FeatureCollection', features: stops.map((s) => ({
+      type: 'Feature', geometry: { type: 'Point', coordinates: [s[3], s[2]] }, properties: { id: s[0], name: s[1] } })) });
+    return;
+  } catch (_) { /* the server is still loading the route data: retry below */ }
+  if (attempt < 120) setTimeout(() => loadStops(attempt + 1), 3000);
 }
 async function loadRoutes(attempt = 0) {
   let routes = [];

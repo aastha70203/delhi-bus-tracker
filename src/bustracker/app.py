@@ -62,6 +62,15 @@ async def diagnose_github(client: httpx.AsyncClient, url: str, token: str, statu
     return f"GitHub returned {status}; repo check returned {rr.status_code} ({kind} token)"
 
 
+def prebuilt_sibling(url: str | None) -> str | None:
+    """The `static.sqlite.gz` that sits beside a `.zip` URL (same folder), or None if the URL is not a zip."""
+    if not url or not url.lower().split("?")[0].endswith(".zip") or "/" not in url:
+        return None
+    if url.startswith("github:"):  # release asset: the sibling would be another asset of the same release
+        return None
+    return url.rsplit("/", 1)[0] + "/static.sqlite.gz"
+
+
 def github_file_url(spec: str) -> str:
     """`github-file:owner/repo@ref/path/to/file.zip` -> contents-API URL (private repos, files up to 100 MB)."""
     try:
@@ -114,10 +123,10 @@ class Runtime:
         self.static_error: str | None = None
 
     # ------------------------------------------------------------ static data
-    async def _download_static(self) -> Path:
+    async def _download_static(self, url: str | None = None) -> Path:
         s = self.settings
         dest = s.data_dir / "gtfs_download.bin"
-        url = s.gtfs_static_url
+        url = url or s.gtfs_static_url
         params = {"key": s.otd_api_key} if s.otd_api_key and "otd.delhi.gov.in" in url and "key=" not in url else {}  # type: ignore[operator]
         headers: dict[str, str] = {}
         async with httpx.AsyncClient(timeout=httpx.Timeout(30, read=300), follow_redirects=True) as client:
@@ -151,6 +160,25 @@ class Runtime:
         log.info("static data downloaded: %.1f MB", dest.stat().st_size / 1e6)
         return dest
 
+    async def _try_prebuilt(self) -> bool:
+        """If a prebuilt `static.sqlite.gz` sits next to the configured zip, use it: it installs in well under a
+        second, while parsing the zip takes minutes on a small host. Any problem falls back to the zip."""
+        url = prebuilt_sibling(self.settings.gtfs_static_url)
+        if not url:
+            return False
+        path = None
+        try:
+            path = await self._download_static(url)
+            counts = await asyncio.to_thread(install_prebuilt_db, path, self.settings.static_db)
+            log.info("installed prebuilt static database %s", counts)
+            return True
+        except Exception as exc:
+            log.info("no usable prebuilt static database (%s: %s); using the GTFS zip", type(exc).__name__, exc)
+            return False
+        finally:
+            if path:
+                path.unlink(missing_ok=True)
+
     async def prepare_static(self) -> None:
         s = self.settings
         s.data_dir.mkdir(parents=True, exist_ok=True)
@@ -163,15 +191,16 @@ class Runtime:
             if s.gtfs_static_path:
                 await asyncio.to_thread(load_gtfs_zip, s.gtfs_static_path, s.static_db)
             elif s.gtfs_static_url:
-                zpath = await self._download_static()
                 t0 = time.time()
-                if sniff_static_file(zpath) == "zip":
-                    await asyncio.to_thread(load_gtfs_zip, zpath, s.static_db)
-                else:  # prebuilt database: no parsing, just unpack
-                    counts = await asyncio.to_thread(install_prebuilt_db, zpath, s.static_db)
-                    log.info("installed prebuilt static database %s", counts)
+                if not await self._try_prebuilt():
+                    zpath = await self._download_static()
+                    if sniff_static_file(zpath) == "zip":
+                        await asyncio.to_thread(load_gtfs_zip, zpath, s.static_db)
+                    else:  # the URL itself points at a prebuilt database
+                        counts = await asyncio.to_thread(install_prebuilt_db, zpath, s.static_db)
+                        log.info("installed prebuilt static database %s", counts)
+                    zpath.unlink(missing_ok=True)
                 log.info("static database ready in %.1fs", time.time() - t0)
-                zpath.unlink(missing_ok=True)
             else:
                 log.warning("no static GTFS configured: map works, ETAs/stops disabled")
         if s.static_db.exists():
